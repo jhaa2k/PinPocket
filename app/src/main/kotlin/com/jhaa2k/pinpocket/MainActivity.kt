@@ -45,22 +45,9 @@ class MainActivity : Activity() {
     private val muted get() = if (lightTheme) Color.rgb(75, 63, 104) else Color.rgb(193, 185, 214)
     private var previousResume = false
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val previewWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private var previewFuture: java.util.concurrent.Future<*>? = null
-    private var previewDebounce: Runnable? = null
-    private var previewVersion = 0
-    private var previewSource: PinLinks.Result? = null
-    private var previewState: LinkPreview? = null
-    private var renderPreview: (() -> Unit)? = null
-
-    private sealed interface LinkPreview {
-        data object Loading : LinkPreview
-        data class Ready(val media: VerifiedMedia, val image: android.graphics.Bitmap? = null) : LinkPreview
-        data class Unavailable(val reason: String, val retry: Boolean = false,
-                               val image: android.graphics.Bitmap? = null) : LinkPreview
-    }
-    private var activePreview: android.app.Dialog? = null
-    private var previewVideo: VideoView? = null
+    private var pendingLookup: java.util.concurrent.Future<*>? = null
+    private var lookupGeneration = 0
+    private var resolving = false
     private val refresh = Handler(Looper.getMainLooper())
     private val downloadLabels = mutableMapOf<Long, Pair<Int, TextView>>()
     private val refreshDownloads = object : Runnable {
@@ -81,9 +68,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        activePreview?.dismiss()
         refresh.removeCallbacksAndMessages(null)
-        previewWorker.shutdownNow()
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -105,14 +90,13 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putString("draft", if (::input.isInitialized && destination == 0) input.text.toString() else draft)
         outState.putInt("destination", destination)
-        outState.putString("message", message)
+        outState.putString("message", if (resolving) "" else message)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        receive(intent)
-        show()
+        if (receive(intent)) show()
     }
 
     override fun onResume() {
@@ -121,21 +105,21 @@ class MainActivity : Activity() {
         previousResume = true
     }
 
-    override fun onPause() {
-        previewVideo?.pause()
-        super.onPause()
-    }
-
     override fun onStop() {
         refresh.removeCallbacks(refreshDownloads)
         super.onStop()
     }
 
-    private fun receive(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return
+    private fun receive(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return false
+        lookupGeneration++
+        pendingLookup?.cancel(true)
+        pendingLookup = null
+        resolving = false
         draft = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(4096).orEmpty()
         destination = 0
         message = if (draft.isBlank()) "No link was shared." else ""
+        return true
     }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
@@ -208,8 +192,6 @@ class MainActivity : Activity() {
     }
 
     private fun show() {
-        renderPreview = null
-        if (destination != 0) cancelPreview()
         refresh.removeCallbacks(refreshDownloads)
         downloadLabels.clear()
         window.statusBarColor = bg
@@ -290,7 +272,7 @@ class MainActivity : Activity() {
     }
 
     private fun home() {
-        body.add(text("Paste a Pinterest link to see what’s available before saving.", 15f, muted), 6)
+        body.add(text("Paste a Pinterest link or share a Pin here. Then tap Download.", 15f, muted), 6)
         val card = column().apply {
             background = this@MainActivity.background(panel, 24)
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -308,6 +290,7 @@ class MainActivity : Activity() {
             setTextColor(ink)
             setHintTextColor(muted)
             setText(draft)
+            isEnabled = !resolving
             filters = arrayOf(android.text.InputFilter.LengthFilter(4096))
             setPadding(dp(12), dp(10), dp(4), dp(10))
             background = null
@@ -328,114 +311,22 @@ class MainActivity : Activity() {
                 input.setSelection(input.length())
                 hideLinkKeyboard()
             }
-        })
+        }.apply { isEnabled = !resolving })
         card.add(field)
-        val resultCard = column()
-        card.add(resultCard, 10)
+        val downloadButton = button(if (resolving) "Looking for file…" else "Download",
+            primary = true, icon = "download") { startDownload(input.text.toString()) }
+        downloadButton.isEnabled = !resolving && draft.isNotBlank()
+        card.add(downloadButton, 10)
         body.add(card, 20)
-
-        renderPreview = {
-            resultCard.removeAllViews()
-            val selected = previewSource
-            val social = if (selected == null) SocialLinks.parse(draft) else null
-            if (selected == null) {
-                when {
-                    social != null -> {
-                        val url = social.uri.toString()
-                        resultCard.add(text("${social.platform.label} · Link only", 14f, muted))
-                        resultCard.add(actions(
-                            button("Open", icon = "open") { open(Uri.parse(url)) },
-                            button("Save link", icon = "bookmark") { saveLink(url) }
-                        ), 8)
-                    }
-                    draft.isNotBlank() -> resultCard.add(text("Enter a supported Pinterest link.", 14f, muted))
-                    else -> resultCard.add(text("Preview first. Nothing saves until you tap Download file.", 14f, muted))
-                }
-            } else {
-                when (val state = previewState) {
-                    LinkPreview.Loading -> {
-                        resultCard.add(text("Checking Pinterest link…", 14f, muted).apply {
-                            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-                        })
-                        resultCard.add(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                            isIndeterminate = true
-                            indeterminateTintList = ColorStateList.valueOf(accent)
-                        }, 4)
-                    }
-                    is LinkPreview.Ready -> {
-                        val kind = when (state.media.file.kind) {
-                            PinLinks.Kind.VIDEO -> "Video"
-                            PinLinks.Kind.GIF -> "GIF"
-                            else -> "Photo"
-                        }
-                        resultCard.add(text("PREVIEW  /  $kind", 12f, accent, true).apply {
-                            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-                        })
-                        state.image?.let { bitmap ->
-                            val image = ImageView(this).apply {
-                                setImageBitmap(bitmap)
-                                scaleType = ImageView.ScaleType.FIT_CENTER
-                                contentDescription = "$kind preview"
-                                background = this@MainActivity.background(bg, 16)
-                                clipToOutline = true
-                            }
-                            resultCard.addView(image, LinearLayout.LayoutParams(-1, dp(196)).apply { topMargin = dp(8) })
-                        }
-                        if (state.media.file.kind == PinLinks.Kind.VIDEO) {
-                            resultCard.add(button("Play preview", icon = "play") {
-                                hideLinkKeyboard()
-                                previewFile(Uri.parse(state.media.url), state.media.mime, "Pinterest video", remote = true)
-                            }, 8)
-                        } else if (state.image == null) {
-                            resultCard.add(text("Image preview couldn’t load. The file is still available to save.", 14f, muted), 8)
-                        }
-                        resultCard.add(button("Download file", primary = true, icon = "download") {
-                            if ((previewState as? LinkPreview.Ready)?.media === state.media && selected == previewSource) {
-                                hideLinkKeyboard()
-                                download(state.media, selected.uri.toString().takeIf { selected.kind == PinLinks.Kind.PIN })
-                            }
-                        }, 8)
-                    }
-                    is LinkPreview.Unavailable -> {
-                        resultCard.add(text(state.reason, 14f, muted).apply {
-                            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-                        })
-                        state.image?.let { bitmap ->
-                            val thumbnail = ImageView(this).apply {
-                                setImageBitmap(bitmap)
-                                scaleType = ImageView.ScaleType.FIT_CENTER
-                                contentDescription = "Pinterest thumbnail"
-                                clipToOutline = true
-                                background = this@MainActivity.background(bg, 16)
-                            }
-                            resultCard.addView(thumbnail, LinearLayout.LayoutParams(-1, dp(172)).apply {
-                                topMargin = dp(8)
-                            })
-                        }
-                        if (state.retry) resultCard.add(button("Try again", icon = "retry") {
-                            cancelPreview()
-                            refreshLinkPreview()
-                        }, 8)
-                    }
-                    null -> Unit
-                }
-                if (selected.kind == PinLinks.Kind.PIN) {
-                    val url = selected.uri.toString()
-                    resultCard.add(actions(button("Open Pin", icon = "open") { open(Uri.parse(url)) },
-                        iconAction("Save Pin link", "bookmark") { saveLink(url) }), 8)
-                }
-            }
-        }
 
         input.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 draft = s?.toString().orEmpty()
-                refreshLinkPreview()
+                downloadButton.isEnabled = !resolving && draft.isNotBlank()
             }
             override fun afterTextChanged(s: android.text.Editable?) = Unit
         })
-        refreshLinkPreview()
         if (message.isNotBlank()) body.add(text(message, 14f, muted).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }, 14)
@@ -446,131 +337,40 @@ class MainActivity : Activity() {
             ?.hideSoftInputFromWindow(input.windowToken, 0)
     }
 
-    private fun cancelPreview() {
-        previewVersion++
-        previewDebounce?.let(refresh::removeCallbacks)
-        previewDebounce = null
-        previewFuture?.cancel(true)
-        previewFuture = null
-        previewSource = null
-        previewState = null
-    }
-
-    private fun refreshLinkPreview() {
-        val source = PinLinks.parse(draft)
-        if (source != previewSource) {
-            cancelPreview()
-            previewSource = source
-            if (source != null) {
-                previewState = LinkPreview.Loading
-                val version = previewVersion
-                val task = Runnable {
-                    previewFuture = previewWorker.submit {
-                        fun publish(state: LinkPreview) {
-                            runOnUiThread {
-                                if (!isDestroyed && destination == 0 && version == previewVersion) {
-                                    previewState = state
-                                    renderPreview?.invoke()
-                                }
-                            }
-                        }
-                        runCatching { loadLinkPreview(source, ::publish) }.onFailure {
-                            publish(LinkPreview.Unavailable("Couldn’t load this preview. Check your connection and try again.", true))
-                        }
+    private fun startDownload(value: String) {
+        if (resolving || value.isBlank()) return
+        hideLinkKeyboard()
+        draft = value
+        val source = PinLinks.parse(value)
+        if (source == null) {
+            message = "Paste a Pinterest Pin or a supported direct Pinterest file link."
+            show()
+            return
+        }
+        message = "Checking for a downloadable file…"
+        resolving = true
+        val generation = ++lookupGeneration
+        show()
+        pendingLookup = worker.submit {
+            val result = runCatching { PinDownload.resolve(source, verify = ::checkMedia) }
+                .getOrElse { PinDownload.Result.Unavailable("Couldn’t reach Pinterest. Try again.") }
+            runOnUiThread {
+                if (isDestroyed || generation != lookupGeneration) return@runOnUiThread
+                resolving = false
+                pendingLookup = null
+                when (result) {
+                    is PinDownload.Result.Ready -> download(result.media, result.sourcePin)
+                    is PinDownload.Result.Unavailable -> {
+                        message = result.message
+                        if (destination != 0) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                        show()
                     }
                 }
-                previewDebounce = task
-                refresh.postDelayed(task, 400)
             }
-        }
-        renderPreview?.invoke()
-    }
-
-    private fun loadLinkPreview(source: PinLinks.Result, publish: (LinkPreview) -> Unit) {
-        val (file, poster) = if (source.kind == PinLinks.Kind.PIN) {
-            when (val result = PublicPinVideo.lookup(source)) {
-                is PublicPinVideo.Result.File -> result.link to result.poster
-                is PublicPinVideo.Result.PosterOnly -> {
-                    val reason = "Preview only. Pinterest didn’t provide a downloadable video file."
-                    publish(LinkPreview.Unavailable(reason))
-                    val image = runCatching { previewImage(result.poster) }.getOrNull()
-                    if (image != null) publish(LinkPreview.Unavailable(reason, image = image))
-                    return
-                }
-                PublicPinVideo.Result.LoginRequired ->
-                    return publish(LinkPreview.Unavailable("Pinterest asks you to sign in for this Pin. Open Pin to view it in Pinterest."))
-                PublicPinVideo.Result.DownloadsDisabled ->
-                    return publish(LinkPreview.Unavailable("Downloads are turned off for this Pin."))
-                PublicPinVideo.Result.AccessDenied ->
-                    return publish(LinkPreview.Unavailable("Pinterest denied access to this Pin. Open Pin to check it."))
-                PublicPinVideo.Result.Removed ->
-                    return publish(LinkPreview.Unavailable("Pinterest says this Pin is unavailable. Check the link."))
-                PublicPinVideo.Result.TemporarilyUnavailable ->
-                    return publish(LinkPreview.Unavailable("Pinterest is temporarily unavailable. Try again shortly.", true))
-                PublicPinVideo.Result.NotAvailable ->
-                    return publish(LinkPreview.Unavailable("Pinterest didn’t provide a downloadable MP4 or WebM for this Pin."))
-                PublicPinVideo.Result.NetworkError ->
-                    return publish(LinkPreview.Unavailable("Couldn’t reach Pinterest. Check your connection and try again.", true))
-            }
-        } else source to null
-        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
-        val media = checkMedia(file) ?: return publish(LinkPreview.Unavailable("Couldn’t verify the media file. Try again or use a different link.", true))
-        val imageSource = if (file.kind == PinLinks.Kind.VIDEO) poster else file
-        // Video playback and saving must not wait for an optional poster to load.
-        if (file.kind == PinLinks.Kind.VIDEO) publish(LinkPreview.Ready(media))
-        val image = imageSource?.let { runCatching { previewImage(it) }.getOrNull() }
-        if (file.kind != PinLinks.Kind.VIDEO || image != null) publish(LinkPreview.Ready(media, image))
-    }
-
-    private fun previewImage(link: PinLinks.Result): android.graphics.Bitmap? {
-        if (link.kind != PinLinks.Kind.PHOTO && link.kind != PinLinks.Kind.GIF) return null
-        val connection = link.uri.toURL().openConnection() as HttpURLConnection
-        val bytes = try {
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.connectTimeout = 5000
-            connection.readTimeout = 5000
-            val limit = 6 * 1024 * 1024
-            if (connection.responseCode != 200 ||
-                !connection.contentType.orEmpty().startsWith("image/", ignoreCase = true) ||
-                connection.contentLengthLong > limit) return null
-            connection.inputStream.use { stream ->
-                val output = java.io.ByteArrayOutputStream()
-                val chunk = ByteArray(8192)
-                while (true) {
-                    if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
-                    val count = stream.read(chunk)
-                    if (count < 0) break
-                    if (output.size() + count > limit) return null
-                    output.write(chunk, 0, count)
-                }
-                output.toByteArray()
-            }
-        } finally {
-            connection.disconnect()
-        }
-        val source = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
-        return android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            val width = info.size.width
-            val height = info.size.height
-            val scale = minOf(1.0, 960.0 / maxOf(width, height, 1))
-            decoder.setTargetSize(maxOf(1, (width * scale).toInt()), maxOf(1, (height * scale).toInt()))
         }
     }
 
     private fun entries(): JSONArray = runCatching { JSONArray(prefs.getString("items", "[]") ?: "[]") }.getOrElse { JSONArray() }
-
-    private fun saveLink(url: String) {
-        val items = entries()
-        if ((0 until items.length()).any { items.getJSONObject(it).optString("url") == url }) {
-            message = "Already in your library."
-        } else {
-            items.put(JSONObject().put("url", url))
-            prefs.edit().putString("items", items.toString()).apply()
-            message = "Link saved to your library."
-        }
-        show()
-    }
 
     private fun download(media: VerifiedMedia, sourcePin: String?) {
         val url = media.url
@@ -588,7 +388,7 @@ class MainActivity : Activity() {
         }
         val extension = media.file.extension ?: return
         val name = "PinPocket-" + UUID.randomUUID().toString().take(12) + "." + extension
-        // Reuse the verified preview URL and MIME. The explicit tap starts one system download.
+        // Enqueue the verified media directly; no second tap or preview.
         enqueue(url, name, media.mime, sourcePin)
     }
 
@@ -692,23 +492,14 @@ class MainActivity : Activity() {
                         if (localUri != null) openFile(localUri, item.optString("mime", "application/octet-stream"), share)
                         else file(id, share)
                     }
-                    rowActions += button("Preview", icon = "play") {
-                        val uri = localUri ?: downloads.getUriForDownloadedFile(id)
-                        val type = if (localUri != null) item.optString("mime")
-                            else downloads.getMimeTypeForDownloadedFile(id).orEmpty()
-                        if (uri == null) Toast.makeText(this@MainActivity, "File is no longer available.", Toast.LENGTH_SHORT).show()
-                        else previewFile(uri, type, item.optString("name", "Preview"))
-                    }
                     rowActions += iconAction("Open file", "open") { openItem(false) }
                     rowActions += iconAction("Share file", "share") { openItem(true) }
                 } else if ((state == null || state.first == DownloadManager.STATUS_FAILED) && source.isNotBlank()) {
                     rowActions += button("Retry", icon = "retry") {
                         if (PinLinks.parse(source) == null) return@button
-                        cancelPreview()
-                        draft = source
-                        message = ""
+                        if (resolving) return@button
                         destination = 0
-                        show()
+                        startDownload(source)
                     }
                 }
                 rowActions += iconAction(if (!downloadsOnly) "Remove link" else if (saved) "Delete file" else "Remove download", "trash") {
@@ -742,97 +533,6 @@ class MainActivity : Activity() {
                 }
                 add(actions(*rowActions.toTypedArray()), 10)
             }, 12)
-        }
-    }
-
-    private fun previewFile(uri: Uri, mime: String, name: String, remote: Boolean = false) {
-        if (remote) {
-            if (PinLinks.classify(uri.toString())?.kind != PinLinks.Kind.VIDEO || !mime.startsWith("video/")) return
-        } else if (uri.scheme != "content") return
-        val dialog = android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar)
-        val layout = column().apply {
-            setBackgroundColor(bg)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-        }
-        layout.add(button("Close preview", icon = "close") { dialog.dismiss() })
-        layout.add(text(name, 18f, ink, true).apply { maxLines = 2 }, 8)
-        val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        layout.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(12) })
-        val status = text("Loading preview…", 14f, muted).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            setBackgroundColor(panel)
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        frame.addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
-        if (!remote) layout.add(button("Open in another app", icon = "open") { openFile(uri, mime, false) }, 12)
-        activePreview?.dismiss()
-        activePreview = dialog
-        var previewControls: MediaController? = null
-        dialog.setOnDismissListener {
-            previewControls?.hide()
-            previewVideo?.stopPlayback()
-            previewVideo = null
-            activePreview = null
-        }
-        dialog.setContentView(layout)
-        dialog.show()
-        when {
-            mime.startsWith("video/") -> {
-                val video = VideoView(this)
-                frame.addView(video, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-                val play = button("Play / pause", primary = true, icon = "play") {}.apply { isEnabled = false }
-                layout.add(play, 8)
-                val controls = MediaController(this)
-                video.setMediaController(controls)
-                previewControls = controls
-                previewVideo = video
-                video.setOnPreparedListener {
-                    status.visibility = View.GONE
-                    play.isEnabled = true
-                    video.seekTo(1)
-                }
-                play.setOnClickListener {
-                    if (video.isPlaying) video.pause() else video.start()
-                    controls.show()
-                }
-                video.setOnErrorListener { _, _, _ ->
-                    play.isEnabled = false
-                    status.visibility = View.VISIBLE
-                    status.text = if (remote) "This video can’t be streamed for preview." else
-                        "This video can’t be previewed. Try opening it in another app."
-                    true
-                }
-                if (remote) video.setVideoURI(uri, mapOf("android-allow-cross-domain-redirect" to "0"))
-                else video.setVideoURI(uri)
-            }
-            mime.startsWith("image/") -> {
-                val image = ImageView(this).apply {
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    contentDescription = name
-                }
-                frame.addView(image, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-                worker.execute {
-                    val decoded = runCatching {
-                        val source = android.graphics.ImageDecoder.createSource(contentResolver, uri)
-                        android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
-                            val width = info.size.width
-                            val height = info.size.height
-                            val scale = minOf(1.0, 1440.0 / maxOf(width, height, 1))
-                            decoder.setTargetSize(maxOf(1, (width * scale).toInt()), maxOf(1, (height * scale).toInt()))
-                        }
-                    }.getOrNull()
-                    runOnUiThread {
-                        if (!dialog.isShowing || isDestroyed) return@runOnUiThread
-                        if (decoded == null) status.text = "This image can’t be previewed. Try opening it in another app."
-                        else {
-                            image.setImageDrawable(decoded)
-                            status.visibility = View.GONE
-                        }
-                    }
-                }
-            }
-            else -> status.text = "Preview isn’t available for this file type."
         }
     }
 
