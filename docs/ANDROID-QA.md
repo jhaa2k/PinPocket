@@ -1,27 +1,10 @@
 # Android smoke test
 
-Use an Android 11 device or emulator. The app requires Android 10 or later.
-
-1. Install `PinPocket-preview.apk` from the Android CI artifact. A preview is debug-signed, not production-signed.
-2. Launch in airplane mode and verify the Home, Downloads, Library, and Settings tabs open. Toggle the theme and reopen the app.
-3. Paste a Pinterest Pin page or send one from the Android share sheet. Check the link, save it, and reopen it from Library. Confirm it does not claim to be a video file.
-4. Test with a known downloadable direct Pinterest CDN media URL for content you own or have permission to download. Verify downloaded file bytes play or open, duplicate taps do not start another active download, and an unsupported or expired URL shows an error.
-5. Share a JPEG or MP4 file from Files or Gallery into PinPocket, save it, then check that it opens and can be shared from Downloads.
-6. Try cancelling a download; retry a failed one; remove a test bookmark and file using their confirmations.
-7. On Android 15, check that system bars and the keyboard never cover the navigation or link input. Test TalkBack, 150% text, and landscape.
-
-A successful test of step 3 is not evidence that step 4 works with the same Pin URL.
-
-### One-tap flow and compact actions
-
-- Paste a permitted public media URL and tap Download file once. The progress bar should appear immediately; wait for one automatic queue entry. Repeat with keyboard Go and check that double-taps do not enqueue duplicates.
-- Try a failed Pin resolution: leave the original input intact, show a distinct error, and never claim the file was saved. A reattempt from Downloads resolves the original Pin again.
-- Leave Downloads open during a transfer: status should update and show Open file / Share on completion, without pressing Refresh.
-- Try Import from phone with an MP4 and PNG; verify Open file from Downloads. Cancel the picker and verify the existing draft is retained.
-- At 320dp width and large font scale, check the composer, tab row and row actions. Use TalkBack to identify icon-only actions.
-
-- [ ] Paste and Android-share post links for Instagram, Facebook, TikTok, X, YouTube and Threads; confirm source button, bookmark and reopening. No download is queued for those post links.
-- [ ] Paste a Pinterest direct media URL after a social link; confirm the source buttons disappear and Download returns without restarting.
-- [ ] YouTube and Instagram show only Open and Save link. Neither the action nor the saved-link row offers download options.
-- [ ] Preview a saved JPEG and MP4, leave the app during playback, and test a missing or corrupt media file. Check close and external open.
-- [ ] Home has no WhatsApp Status entry; previously saved media still appears.
+1. Install the CI preview on Android 10+. Debug signing may differ from a previous build. Do not uninstall with data you need.
+2. Paste an eligible public Pinterest video link on Home. Verify automatic lookup and card, Play preview and no queue entry until Download file is tapped. Confirm repeated taps do not queue duplicates.
+3. Test valid direct Pinterest JPEG, GIF and MP4 links. Image and GIF previews show a still; play MP4 before downloading. Denied or unsupported links must not expose a Download button.
+4. Paste a second link before the first completes. The old result must not replace the current preview. Repeat via Android Share, after rotation, and while switching tabs.
+5. In airplane mode check an unavailable link shows Try again. Check a Pinterest post requiring login has Open Pin and Save Pin link, but no Download file.
+6. Verify YouTube, Instagram and other recognized post links only open or bookmark. Check no device import button and that PinPocket does not appear as an image/video share target.
+7. Check previously saved and previously imported files remain in Downloads and preview/share correctly. Retry a failed Pinterest download and ensure it goes back to preview.
+8. Check dark/light themes, TalkBack focus order, 150% text, 320dp width, and that Android 15 system bars don't overlap controls.

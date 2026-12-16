@@ -6,12 +6,12 @@ PinPocket is an independent Android app for collecting Pinterest links and savin
 
 ## What it does
 
-- Paste a Pinterest link (or send it from Android Share) and tap **Download file**. PinPocket checks for a direct video advertised by the public Pin.
+- Paste a Pinterest link or share it from Android. PinPocket checks the link automatically and shows an available image or video preview. Tap **Download file** to save; previewing does not add a download.
 - Download a supported direct video, photo or GIF link you have permission to save.
 - Keep a regular Pin in your library and reopen it in Pinterest when you want.
-- Import supported images and videos shared from other apps and reopen or share your local files without an account or backend.
+- Open and share previously saved files from Downloads, without an account or backend. New device imports are disabled.
 
-**Pin link ≠ media link.** A `pin.it` or Pinterest page is not itself a file. If a public Pin does not advertise an unambiguous direct video, or opens a login page, no file is downloaded. You can still save the link separately. The app does not sign in or fetch protected streams. If Pinterest offers a download for a Pin, use its download option, then share the resulting file to PinPocket. [Pinterest's download help](https://help.pinterest.com/en/article/download-an-image) describes limits.
+**Pin link ≠ media link.** A `pin.it` or Pinterest page is not itself a file. If a public Pin does not advertise an unambiguous direct video, or opens a login page, no file is downloaded. You can still save the link separately. The app does not sign in or fetch protected streams. [Pinterest's download help](https://help.pinterest.com/en/article/download-an-image) describes limits.
 
 ## Build
 
@@ -31,10 +31,10 @@ The workflow verifies the certificate and uploads `PinPocket-universal.apk` and 
 
 ## Privacy
 
-No account, telemetry, or ad SDK. Saved link history stays on your device. Network traffic is needed for direct downloads and visiting Pinterest. Use links or files you have permission to download.
+No account, telemetry, or ad SDK. Saved link history stays on your device. Network traffic is needed for previews, downloads and visiting Pinterest. Use links or files you have permission to download.
 
 ### Social links and previews
 
 Pinterest is the only network download source. Links from YouTube, Instagram, Facebook, TikTok, X and Threads can be opened or bookmarked, but PinPocket offers no download action for them.
 
-Use **Downloads → Preview** for saved images and compatible videos. WhatsApp folder access has been removed; previously imported files are not deleted.
+Use **Downloads → Preview** for saved images and compatible videos. Existing saved files are not deleted.

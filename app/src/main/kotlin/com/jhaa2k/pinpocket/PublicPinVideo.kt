@@ -9,7 +9,7 @@ import java.util.Locale
 /** Looks only at publicly advertised video files. Does not use an account or WebView. */
 internal object PublicPinVideo {
     sealed interface Result {
-        data class File(val link: PinLinks.Result) : Result
+        data class File(val link: PinLinks.Result, val poster: PinLinks.Result? = null) : Result
         data object LoginRequired : Result
         data object NotAvailable : Result
         data object NetworkError : Result
@@ -91,6 +91,20 @@ internal object PublicPinVideo {
             .distinctBy { it.uri }.take(2).toList().singleOrNull()
     }
 
+    internal fun advertisedPoster(html: String): PinLinks.Result? {
+        if (html.length > maxBytes) return null
+        return meta.findAll(html).mapNotNull { tag ->
+            val attrs = attribute.findAll(tag.value).associate { match ->
+                match.groupValues[1].lowercase(Locale.ROOT) to
+                    match.groupValues.drop(2).firstOrNull { it.isNotEmpty() }.orEmpty()
+            }
+            val key = (attrs["property"] ?: attrs["name"])?.lowercase(Locale.ROOT)
+            if (key !in setOf("og:image", "og:image:url", "og:image:secure_url")) return@mapNotNull null
+            attrs["content"]?.trim()?.replace("&amp;", "&", ignoreCase = true)?.let(PinLinks::classify)
+                ?.takeIf { it.kind == PinLinks.Kind.PHOTO }
+        }.distinctBy { it.uri }.take(2).toList().singleOrNull()
+    }
+
     fun lookup(link: PinLinks.Result): Result {
         if (link.kind != PinLinks.Kind.PIN || !expectedRoute(link.uri)) return Result.NotAvailable
         return try {
@@ -141,8 +155,9 @@ internal object PublicPinVideo {
                         bytes.write(buffer, 0, count)
                     }
                 }
-                val file = advertisedVideo(bytes.toString(Charsets.UTF_8.name())) ?: return Result.NotAvailable
-                return Result.File(file)
+                val html = bytes.toString(Charsets.UTF_8.name())
+                val file = advertisedVideo(html) ?: return Result.NotAvailable
+                return Result.File(file, advertisedPoster(html))
             } finally {
                 connection.disconnect()
             }
