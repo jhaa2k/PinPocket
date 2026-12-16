@@ -325,7 +325,7 @@ class MainActivity : Activity() {
     }
 
     private fun home() {
-        body.add(text("Paste a social link or share it to PinPocket.", 15f, muted), 6)
+        body.add(text("Paste or share a Pinterest link to download eligible media.", 15f, muted), 6)
         val card = column().apply {
             background = this@MainActivity.background(panel, 24)
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -389,10 +389,8 @@ class MainActivity : Activity() {
             socialNote.visibility = if (social == null) View.GONE else View.VISIBLE
             bookmark.visibility = socialNote.visibility
             if (social != null) {
-                val options = social.platform.label == "YouTube" || social.platform.label == "Instagram"
-                submit.text = if (options) "Download options" else "Open ${social.platform.label}"
-                socialNote.text = if (options) "${social.platform.label} · Uses the official app’s download options."
-                    else "Post link · Use the original app’s download option when available."
+                submit.text = "Open ${social.platform.label}"
+                socialNote.text = "Link only. PinPocket downloads supported Pinterest media."
             } else if (!busy) {
                 submit.text = "Download file"
             }
@@ -446,33 +444,15 @@ class MainActivity : Activity() {
                 val social = SocialLinks.parse(draft)
                 if (social != null) {
                     message = ""
-                    val uri = Uri.parse(social.uri.toString())
-                    when (social.platform.label) {
-                        "YouTube" -> platformOptions(uri, true)
-                        "Instagram" -> platformOptions(uri, false)
-                        else -> open(uri)
-                    }
+                    open(Uri.parse(social.uri.toString()))
                 } else {
-                    message = "Enter a supported social post or Pinterest media link."
+                    message = "Enter a supported Pinterest link to download media."
                     show()
                 }
             }
             PinLinks.Kind.PIN -> downloadFromPin(link)
             else -> download(link)
         }
-    }
-
-    private fun platformOptions(uri: Uri, youtube: Boolean) {
-        val platform = if (youtube) "YouTube" else "Instagram"
-        val dialog = android.app.AlertDialog.Builder(this)
-            .setTitle("$platform download options")
-            .setMessage(if (youtube)
-                "For your own uploads, export from YouTube Studio. For eligible offline videos, tap Download in YouTube and pick a quality there. Offline videos stay in YouTube, not in Gallery."
-                else "Open the Reel and choose Share → Download if available. Import the saved video from your phone. If Download is missing, this route cannot save the post.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Open $platform") { _, _ -> open(uri) }
-        if (youtube) dialog.setNeutralButton("Studio") { _, _ -> open(Uri.parse("https://studio.youtube.com/")) }
-        dialog.show()
     }
 
     private fun downloadFromPin(pin: PinLinks.Result) {

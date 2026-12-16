@@ -35,6 +35,6 @@ No account, telemetry, or ad SDK. Saved link history stays on your device. Netwo
 
 ### Social links and previews
 
-YouTube and Instagram post links show **Download options** with official app handoffs, not direct file downloads. YouTube controls available offline quality; original uploads can be exported in Studio. When Instagram offers Share → Download, import the resulting file into PinPocket. Facebook, TikTok, X and Threads links can still be bookmarked and opened in their original apps.
+Pinterest is the only network download source. Links from YouTube, Instagram, Facebook, TikTok, X and Threads can be opened or bookmarked, but PinPocket offers no download action for them.
 
 Use **Downloads → Preview** for saved images and compatible videos. WhatsApp folder access has been removed; previously imported files are not deleted.

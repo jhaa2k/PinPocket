@@ -22,6 +22,6 @@ A successful test of step 3 is not evidence that step 4 works with the same Pin 
 
 - [ ] Paste and Android-share post links for Instagram, Facebook, TikTok, X, YouTube and Threads; confirm source button, bookmark and reopening. No download is queued for those post links.
 - [ ] Paste a Pinterest direct media URL after a social link; confirm the source buttons disappear and Download returns without restarting.
-- [ ] YouTube and Instagram show Download options; opening the official app does not queue a file.
+- [ ] YouTube and Instagram show only Open and Save link. Neither the action nor the saved-link row offers download options.
 - [ ] Preview a saved JPEG and MP4, leave the app during playback, and test a missing or corrupt media file. Check close and external open.
 - [ ] Home has no WhatsApp Status entry; previously saved media still appears.
