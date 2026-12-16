@@ -6,12 +6,12 @@ PinPocket is an independent Android app for collecting Pinterest links and savin
 
 ## What it does
 
-- Paste a Pinterest link or send it from the Android share menu.
+- Paste a Pinterest link (or send it from Android Share) and tap **Download file**. PinPocket checks for a direct video advertised by the public Pin.
 - Download a supported direct video, photo or GIF link you have permission to save.
 - Keep a regular Pin in your library and reopen it in Pinterest when you want.
 - Import supported images and videos shared from other apps and reopen or share your local files without an account or backend.
 
-**Pin link ≠ media link.** A `pin.it` or Pinterest Pin page is saved as a link; the app doesn't pull restricted video streams or ask for Pinterest credentials. If Pinterest offers a download for a Pin, use its download option, then share the resulting file to PinPocket. [Pinterest's download help](https://help.pinterest.com/en/article/download-an-image) describes limits.
+**Pin link ≠ media link.** A `pin.it` or Pinterest page is not itself a file. If a public Pin does not advertise an unambiguous direct video, or opens a login page, no file is downloaded. You can still save the link separately. The app does not sign in or fetch protected streams. If Pinterest offers a download for a Pin, use its download option, then share the resulting file to PinPocket. [Pinterest's download help](https://help.pinterest.com/en/article/download-an-image) describes limits.
 
 ## Build
 

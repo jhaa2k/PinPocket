@@ -11,7 +11,7 @@ object PinLinks {
 
     private val url = Regex("""https://[^\s<>"']+""", RegexOption.IGNORE_CASE)
     private val shortPath = Regex("""/[A-Za-z0-9_-]{1,64}/?""")
-    private val pinPath = Regex("""/pin/[0-9]{1,32}/?""")
+    private val pinPath = Regex("""/pin/[0-9]{1,32}(?:/sent)?/?""")
     private val mediaPath = Regex("""/[A-Za-z0-9_./-]+""")
     private val photoExts = setOf("jpg", "jpeg", "png", "webp")
 
@@ -22,7 +22,7 @@ object PinLinks {
         }
     }
 
-    private fun classify(value: String): Result? {
+    internal fun classify(value: String): Result? {
         val uri = runCatching { URI(value) }.getOrNull() ?: return null
         if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null ||
             (uri.port != -1 && uri.port != 443) || uri.rawFragment != null
@@ -35,7 +35,7 @@ object PinLinks {
         if (!mediaPath.matches(path) || path.split('/').any { it == "." || it == ".." }) return null
         val ext = path.substringAfterLast('/').substringAfterLast('.', "").lowercase(Locale.ROOT)
         val kind = when {
-            host == "v.pinimg.com" && ext in setOf("mp4", "webm") -> Kind.VIDEO
+            host in setOf("v.pinimg.com", "v1.pinimg.com") && ext in setOf("mp4", "webm") -> Kind.VIDEO
             host == "i.pinimg.com" && ext in photoExts -> Kind.PHOTO
             host == "i.pinimg.com" && ext == "gif" -> Kind.GIF
             else -> return null

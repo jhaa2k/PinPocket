@@ -1,0 +1,115 @@
+package com.jhaa2k.pinpocket
+
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URI
+import java.util.Locale
+
+/** Looks only at publicly advertised video files. Does not use an account or WebView. */
+internal object PublicPinVideo {
+    sealed interface Result {
+        data class File(val link: PinLinks.Result) : Result
+        data object LoginRequired : Result
+        data object NotAvailable : Result
+        data object NetworkError : Result
+    }
+
+    private val webHosts = setOf("www.pinterest.com", "pinterest.com")
+    private val pinPath = Regex("""/pin/[0-9]{1,32}(?:/sent)?/?""")
+    private val shortPath = Regex("""/[A-Za-z0-9_-]{1,64}/?""")
+    private val redirectPath = Regex("""/url_shortener/[A-Za-z0-9_-]{1,64}/redirect/?""")
+    private val meta = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val attribute = Regex("""([a-zA-Z_:][a-zA-Z0-9_:\-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))""")
+    private val explicitOptOut = Regex("""["'](?:is_video_download_enabled|video_download_enabled|allow_video_download|isVideoDownloadEnabled|videoDownloadEnabled|allowVideoDownload)["']\s*:\s*false\b""", RegexOption.IGNORE_CASE)
+    private val videoKeys = setOf("og:video:secure_url", "og:video:url", "og:video")
+    private val redirects = setOf(301, 302, 303, 307, 308)
+    private const val maxBytes = 2 * 1024 * 1024
+
+    internal fun expectedRoute(uri: URI): Boolean {
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null ||
+            (uri.port != -1 && uri.port != 443) || uri.rawFragment != null) return false
+        val path = uri.rawPath.orEmpty()
+        return when (uri.host?.lowercase(Locale.ROOT)) {
+            "pin.it" -> shortPath.matches(path)
+            "api.pinterest.com" -> redirectPath.matches(path)
+            in webHosts -> pinPath.matches(path)
+            else -> false
+        }
+    }
+
+    private fun isLogin(uri: URI): Boolean =
+        uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host?.lowercase(Locale.ROOT) in webHosts &&
+            uri.rawPath.orEmpty().trimEnd('/') in setOf("/login", "/signup")
+
+    internal fun advertisedVideo(html: String): PinLinks.Result? {
+        if (html.length > maxBytes || explicitOptOut.containsMatchIn(html)) return null
+        val links = meta.findAll(html).mapNotNull { tag ->
+            val attrs = attribute.findAll(tag.value).associate { match ->
+                match.groupValues[1].lowercase(Locale.ROOT) to
+                    match.groupValues.drop(2).firstOrNull { it.isNotEmpty() }.orEmpty()
+            }
+            val key = (attrs["property"] ?: attrs["name"])?.lowercase(Locale.ROOT)
+            if (key !in videoKeys) return@mapNotNull null
+            val value = attrs["content"]?.trim()?.replace("&amp;", "&", ignoreCase = true)
+                ?.replace("&#38;", "&") ?: return@mapNotNull null
+            PinLinks.classify(value)?.takeIf { it.kind == PinLinks.Kind.VIDEO }
+        }.distinctBy { it.uri }.take(2).toList()
+        // Multiple distinct videos do not tell us which file belongs to the requested Pin.
+        return links.singleOrNull()
+    }
+
+    fun lookup(link: PinLinks.Result): Result {
+        if (link.kind != PinLinks.Kind.PIN || !expectedRoute(link.uri)) return Result.NotAvailable
+        return try {
+            fetch(link.uri)
+        } catch (_: java.io.IOException) {
+            Result.NetworkError
+        } catch (_: IllegalArgumentException) {
+            Result.NotAvailable
+        }
+    }
+
+    private fun fetch(start: URI): Result {
+        var next = start
+        val seen = mutableSetOf<URI>()
+        repeat(6) {
+            if (isLogin(next)) return Result.LoginRequired
+            if (!expectedRoute(next) || !seen.add(next)) return Result.NotAvailable
+
+            val connection = next.toURL().openConnection() as HttpURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 5_000
+                connection.setRequestProperty("Accept", "text/html,application/xhtml+xml")
+                val status = connection.responseCode
+                if (status in redirects) {
+                    val location = connection.getHeaderField("Location") ?: return Result.NotAvailable
+                    next = next.resolve(location)
+                    return@repeat
+                }
+                if (status == 401) return Result.LoginRequired
+                if (status != 200 || next.host?.lowercase(Locale.ROOT) !in webHosts ||
+                    !connection.contentType.orEmpty().contains("text/html", ignoreCase = true)
+                ) return Result.NotAvailable
+
+                val bytes = ByteArrayOutputStream()
+                connection.inputStream.use { from ->
+                    val buffer = ByteArray(8192)
+                    while (bytes.size() < maxBytes) {
+                        val count = from.read(buffer, 0, minOf(buffer.size, maxBytes - bytes.size()))
+                        if (count <= 0) break
+                        bytes.write(buffer, 0, count)
+                    }
+                }
+                val file = advertisedVideo(bytes.toString(Charsets.UTF_8.name())) ?: return Result.NotAvailable
+                return Result.File(file)
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return Result.NotAvailable
+    }
+}

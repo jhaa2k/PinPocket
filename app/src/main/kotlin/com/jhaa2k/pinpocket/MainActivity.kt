@@ -44,6 +44,8 @@ class MainActivity : Activity() {
     private var previousResume = false
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var checkingDownload = false
+    private var lookingUpPin = false
+    private var pinLookupVersion = 0
     private var mediaToImport: Uri? = null
     private var importingMedia = false
 
@@ -91,6 +93,8 @@ class MainActivity : Activity() {
 
     private fun receive(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
+        pinLookupVersion++
+        lookingUpPin = false
         val type = intent.type.orEmpty()
         if (type.startsWith("image/") || type.startsWith("video/")) {
             @Suppress("DEPRECATION")
@@ -220,18 +224,25 @@ class MainActivity : Activity() {
             val clip = clipboard?.primaryClip
             input.setText(if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.take(4096) else null)
         }, 8)
-        body.add(button("Check link", true) {
+        body.add(button(
+            when {
+                lookingUpPin -> "Finding video file…"
+                checkingDownload -> "Checking file…"
+                else -> "Download file"
+            }, true
+        ) {
             draft = input.text.toString()
-            candidate = PinLinks.parse(draft)
-            message = when (candidate?.kind) {
-                null -> "Enter a supported Pinterest Pin or direct media link."
-                PinLinks.Kind.PIN -> "This is a Pin page, not a downloadable file. Open in Pinterest to check whether its Download option is available."
-                else -> "Direct media link found. Only save files you have permission to download."
+            val link = PinLinks.parse(draft)
+            candidate = link
+            val keyboard = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            keyboard?.hideSoftInputFromWindow(input.windowToken, 0)
+            when (link?.kind) {
+                null -> { message = "Enter a supported Pinterest Pin or direct media link."; show() }
+                PinLinks.Kind.PIN -> downloadFromPin(link)
+                else -> download(link)
             }
-            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
-                .hideSoftInputFromWindow(input.windowToken, 0)
-            show()
-        }, 8)
+        }.apply { isEnabled = !lookingUpPin && !checkingDownload }, 8)
+        body.add(text("Save media you own or have permission to download.", 13f, muted), 8)
         mediaToImport?.let { picked ->
             body.add(button(if (importingMedia) "Saving file…" else "Save shared media", true) {
                 importMedia(picked)
@@ -245,10 +256,36 @@ class MainActivity : Activity() {
             if (link.kind == PinLinks.Kind.PIN) {
                 body.add(button("Open in Pinterest") { open(Uri.parse(url)) }, 8)
                 body.add(button("Save Pin link") { saveLink(url) }, 8)
-            } else {
-                body.add(button(if (checkingDownload) "Checking file…" else "Download media", true) { download(link) }.apply {
-                    isEnabled = !checkingDownload
-                }, 8)
+            }
+        }
+    }
+
+    private fun downloadFromPin(pin: PinLinks.Result) {
+        if (lookingUpPin || checkingDownload) return
+        val request = ++pinLookupVersion
+        lookingUpPin = true
+        message = "Looking for a video file on this public Pin…"
+        show()
+        worker.execute {
+            val result = PublicPinVideo.lookup(pin)
+            runOnUiThread {
+                if (isDestroyed || request != pinLookupVersion) return@runOnUiThread
+                lookingUpPin = false
+                when (result) {
+                    is PublicPinVideo.Result.File -> download(result.link)
+                    PublicPinVideo.Result.LoginRequired -> {
+                        message = "This Pin requires a Pinterest login. No file was downloaded."
+                        show()
+                    }
+                    PublicPinVideo.Result.NotAvailable -> {
+                        message = "No direct video file is available from this Pin. Nothing was downloaded."
+                        show()
+                    }
+                    PublicPinVideo.Result.NetworkError -> {
+                        message = "Couldn't reach Pinterest. Check your connection and try again."
+                        show()
+                    }
+                }
             }
         }
     }
