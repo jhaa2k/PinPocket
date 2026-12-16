@@ -1,0 +1,33 @@
+name: PinPocket Android preview
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.32.8', channel: stable }
+      - run: bash setup.sh
+      - run: flutter analyze
+      - run: flutter build apk --debug
+      - name: Verify APK
+        run: |
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          "$apksigner" verify --verbose --print-certs "$apk"
+          cp "$apk" PinPocket-Flutter-preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PinPocket-Flutter-preview
+          path: PinPocket-Flutter-preview.apk
+          if-no-files-found: error
