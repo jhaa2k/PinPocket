@@ -33,8 +33,8 @@ The workflow verifies the certificate and uploads `PinPocket-universal.apk` and 
 
 No account, telemetry, or ad SDK. Saved link history stays on your device. Network traffic is needed for direct downloads and visiting Pinterest. Use links or files you have permission to download.
 
-### Social links and local status files
+### Social links and previews
 
-Paste a Reel or share a post from Instagram, Facebook, TikTok, X, YouTube or Threads. PinPocket detects the platform and offers **Open original** and **Save link**, not a promise of a downloadable file. Pinterest file downloads still use the supported public-media flow. For other platforms, use their built-in download option if available, then **Import from phone**.
+YouTube and Instagram post links show **Download options** with official app handoffs, not direct file downloads. YouTube controls available offline quality; original uploads can be exported in Studio. When Instagram offers Share → Download, import the resulting file into PinPocket. Facebook, TikTok, X and Threads links can still be bookmarked and opened in their original apps.
 
-**WhatsApp Status** opens Android’s read-only folder picker. Choose the local `.Statuses` folder if your picker exposes it, then select one image or video to save to Downloads. No background scans, broad storage access, or persistent folder grants. If your device hides the folder, import a copy shared by the sender instead.
+Use **Downloads → Preview** for saved images and compatible videos. WhatsApp folder access has been removed; previously imported files are not deleted.

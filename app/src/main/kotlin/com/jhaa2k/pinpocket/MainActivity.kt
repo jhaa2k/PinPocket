@@ -10,7 +10,6 @@ import android.app.DownloadManager
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.provider.MediaStore
-import android.provider.DocumentsContract
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -54,6 +53,8 @@ class MainActivity : Activity() {
     private var pinLookupVersion = 0
     private var mediaToImport: Uri? = null
     private var importingMedia = false
+    private var activePreview: android.app.Dialog? = null
+    private var previewVideo: VideoView? = null
     private val refresh = Handler(Looper.getMainLooper())
     private val downloadLabels = mutableMapOf<Long, Pair<Int, TextView>>()
     private val refreshDownloads = object : Runnable {
@@ -74,6 +75,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        activePreview?.dismiss()
         refresh.removeCallbacksAndMessages(null)
         worker.shutdownNow()
         super.onDestroy()
@@ -116,6 +118,11 @@ class MainActivity : Activity() {
         previousResume = true
     }
 
+    override fun onPause() {
+        previewVideo?.pause()
+        super.onPause()
+    }
+
     override fun onStop() {
         refresh.removeCallbacks(refreshDownloads)
         super.onStop()
@@ -125,10 +132,6 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
-        if (requestCode == 52) {
-            data?.data?.let(::showStatusFiles)
-            return
-        }
         if (requestCode != 51) return
         val picked = data?.data?.takeIf { it.scheme == "content" } ?: return
         if (importingMedia) return
@@ -146,76 +149,6 @@ class MainActivity : Activity() {
                 .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*")), 51)
         } catch (_: android.content.ActivityNotFoundException) {
             Toast.makeText(this, "No file picker is available.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun pickStatusFolder() {
-        android.app.AlertDialog.Builder(this).setTitle("WhatsApp Status")
-            .setMessage("Choose the .Statuses folder under WhatsApp → Media. If your file picker has Show hidden files, turn it on. PinPocket copies only the file you select. If you can’t access the folder, import a copy the sender shared with you.")
-            .setNegativeButton("Cancel", null)
-            .setNeutralButton("Import file") { _, _ -> pickMedia() }
-            .setPositiveButton("Choose folder") { _, _ ->
-                val hint = DocumentsContract.buildDocumentUri(
-                    "com.android.externalstorage.documents",
-                    "primary:Android/media/com.whatsapp/WhatsApp/Media"
-                )
-                try {
-                    @Suppress("DEPRECATION")
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        .putExtra(DocumentsContract.EXTRA_INITIAL_URI, hint), 52)
-                } catch (_: android.content.ActivityNotFoundException) {
-                    pickMedia()
-                }
-            }.show()
-    }
-
-    private fun showStatusFiles(tree: Uri) {
-        if (importingMedia) return
-        if (destination == 0 && ::input.isInitialized) draft = input.text.toString()
-        worker.execute {
-            val result = runCatching {
-                require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree))
-                val id = DocumentsContract.getTreeDocumentId(tree)
-                val root = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                val nameColumn = DocumentsContract.Document.COLUMN_DISPLAY_NAME
-                val folderName = contentResolver.query(root, arrayOf(nameColumn), null, null, null)
-                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                require(folderName == ".Statuses")
-                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
-                val files = mutableListOf<Pair<String, Uri>>()
-                contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    nameColumn, DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null)
-                    ?.use { cursor ->
-                        var scanned = 0
-                        while (scanned++ < 500 && files.size < 100 && cursor.moveToNext()) {
-                            val childId = cursor.getString(0) ?: continue
-                            val mime = cursor.getString(2)?.lowercase(java.util.Locale.ROOT)
-                            if (MediaFormats.extension(mime) == null) continue
-                            val name = cursor.getString(1) ?: "Status file"
-                            if (name.startsWith('.')) continue
-                            files += name to DocumentsContract.buildDocumentUriUsingTree(tree, childId)
-                        }
-                    } ?: error("Folder read failed")
-                files.toList()
-            }
-            runOnUiThread {
-                if (isDestroyed || isFinishing || importingMedia) return@runOnUiThread
-                val files = result.getOrNull().orEmpty()
-                val dialog = android.app.AlertDialog.Builder(this).setTitle("Choose a status to save")
-                    .setNegativeButton("Cancel", null)
-                if (files.isEmpty()) {
-                    dialog.setMessage(if (result.isFailure)
-                        "Couldn’t read .Statuses. Select that folder specifically, or import a copy from your phone."
-                        else "No supported files in this folder. Only files still available on your device appear.")
-                        .setPositiveButton("Import file") { _, _ -> pickMedia() }
-                } else {
-                    dialog.setItems(files.map { it.first }.toTypedArray()) { _, index ->
-                        importMedia(files[index].second)
-                    }
-                }
-                dialog.show()
-            }
         }
     }
 
@@ -334,24 +267,46 @@ class MainActivity : Activity() {
         body = column().apply { setPadding(dp(20), dp(16), dp(20), dp(24)) }
         scroll.addView(body)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.add(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            isFillViewport = true
-            addView(LinearLayout(this@MainActivity).apply {
+        val nav = LinearLayout(this).apply {
+            background = this@MainActivity.background(panel, 22)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val icons = listOf("home", "download", "bookmark", "settings")
+        titles.forEachIndexed { i, title ->
+            val selected = i == destination
+            val color = if (selected) accent else muted
+            val tab = Button(this).apply {
+                text = title
+                isAllCaps = false
+                isSelected = selected
+                textSize = 11f
                 gravity = Gravity.CENTER
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                titles.forEachIndexed { i, title ->
-                    addView(button(title, i == destination, listOf("home", "download", "bookmark", "settings")[i],
-                        small = i != destination) {
-                        if (destination == 0 && ::input.isInitialized) draft = input.text.toString()
-                        destination = i
-                        show()
-                    }.apply { isSelected = i == destination }, LinearLayout.LayoutParams(-2, -2, 1f).apply {
-                        marginStart = dp(3)
-                        marginEnd = dp(3)
-                    })
+                maxLines = 2
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = dp(56)
+                setTextColor(color)
+                setPadding(dp(2), dp(6), dp(2), dp(6))
+                compoundDrawablePadding = dp(4)
+                setCompoundDrawablesRelative(null, LineIcon(icons[i], color).apply {
+                    setBounds(0, 0, dp(20), dp(20))
+                }, null, null)
+                backgroundTintList = null
+                background = RippleDrawable(ColorStateList.valueOf(0x309B79EE),
+                    this@MainActivity.background(if (selected) bg else Color.TRANSPARENT, 17), null)
+                setOnClickListener {
+                    if (destination == 0 && ::input.isInitialized) draft = input.text.toString()
+                    destination = i
+                    show()
                 }
-            })
+            }
+            nav.addView(tab, LinearLayout.LayoutParams(0, -1, 1f))
+        }
+        root.addView(nav, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = dp(12)
+            marginEnd = dp(12)
+            topMargin = dp(4)
+            bottomMargin = dp(8)
         })
         setContentView(root)
         root.isFocusableInTouchMode = true
@@ -434,8 +389,10 @@ class MainActivity : Activity() {
             socialNote.visibility = if (social == null) View.GONE else View.VISIBLE
             bookmark.visibility = socialNote.visibility
             if (social != null) {
-                submit.text = "Open ${social.platform.label}"
-                socialNote.text = "Post link · Use the original app’s download option when available."
+                val options = social.platform.label == "YouTube" || social.platform.label == "Instagram"
+                submit.text = if (options) "Download options" else "Open ${social.platform.label}"
+                socialNote.text = if (options) "${social.platform.label} · Uses the official app’s download options."
+                    else "Post link · Use the original app’s download option when available."
             } else if (!busy) {
                 submit.text = "Download file"
             }
@@ -465,10 +422,6 @@ class MainActivity : Activity() {
             val picked = mediaToImport
             if (picked == null) pickMedia() else importMedia(picked)
         }.apply { isEnabled = !importingMedia && !busy }, 12)
-        body.add(button("WhatsApp Status", icon = "file") {
-            draft = input.text.toString()
-            pickStatusFolder()
-        }.apply { isEnabled = !importingMedia && !busy }, 8)
         if (message.isNotBlank()) body.add(text(message, 14f, muted).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }, 14)
@@ -493,7 +446,12 @@ class MainActivity : Activity() {
                 val social = SocialLinks.parse(draft)
                 if (social != null) {
                     message = ""
-                    open(Uri.parse(social.uri.toString()))
+                    val uri = Uri.parse(social.uri.toString())
+                    when (social.platform.label) {
+                        "YouTube" -> platformOptions(uri, true)
+                        "Instagram" -> platformOptions(uri, false)
+                        else -> open(uri)
+                    }
                 } else {
                     message = "Enter a supported social post or Pinterest media link."
                     show()
@@ -502,6 +460,19 @@ class MainActivity : Activity() {
             PinLinks.Kind.PIN -> downloadFromPin(link)
             else -> download(link)
         }
+    }
+
+    private fun platformOptions(uri: Uri, youtube: Boolean) {
+        val platform = if (youtube) "YouTube" else "Instagram"
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("$platform download options")
+            .setMessage(if (youtube)
+                "For your own uploads, export from YouTube Studio. For eligible offline videos, tap Download in YouTube and pick a quality there. Offline videos stay in YouTube, not in Gallery."
+                else "Open the Reel and choose Share → Download if available. Import the saved video from your phone. If Download is missing, this route cannot save the post.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Open $platform") { _, _ -> open(uri) }
+        if (youtube) dialog.setNeutralButton("Studio") { _, _ -> open(Uri.parse("https://studio.youtube.com/")) }
+        dialog.show()
     }
 
     private fun downloadFromPin(pin: PinLinks.Result) {
@@ -733,7 +704,14 @@ class MainActivity : Activity() {
                         if (localUri != null) openFile(localUri, item.optString("mime", "application/octet-stream"), share)
                         else file(id, share)
                     }
-                    rowActions += button("Open file", icon = "open") { openItem(false) }
+                    rowActions += button("Preview", icon = "play") {
+                        val uri = localUri ?: downloads.getUriForDownloadedFile(id)
+                        val type = if (localUri != null) item.optString("mime")
+                            else downloads.getMimeTypeForDownloadedFile(id).orEmpty()
+                        if (uri == null) Toast.makeText(this@MainActivity, "File is no longer available.", Toast.LENGTH_SHORT).show()
+                        else previewFile(uri, type, item.optString("name", "Preview"))
+                    }
+                    rowActions += iconAction("Open file", "open") { openItem(false) }
                     rowActions += iconAction("Share file", "share") { openItem(true) }
                 } else if ((state == null || state.first == DownloadManager.STATUS_FAILED) && source.isNotBlank()) {
                     rowActions += button("Retry", icon = "retry") {
@@ -775,6 +753,93 @@ class MainActivity : Activity() {
                 }
                 add(actions(*rowActions.toTypedArray()), 10)
             }, 12)
+        }
+    }
+
+    private fun previewFile(uri: Uri, mime: String, name: String) {
+        if (uri.scheme != "content") return
+        val dialog = android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar)
+        val layout = column().apply {
+            setBackgroundColor(bg)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        layout.add(button("Close preview", icon = "close") { dialog.dismiss() })
+        layout.add(text(name, 18f, ink, true).apply { maxLines = 2 }, 8)
+        val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        layout.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(12) })
+        val status = text("Loading preview…", 14f, muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setBackgroundColor(panel)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        frame.addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        layout.add(button("Open in another app", icon = "open") { openFile(uri, mime, false) }, 12)
+        activePreview?.dismiss()
+        activePreview = dialog
+        var previewControls: MediaController? = null
+        dialog.setOnDismissListener {
+            previewControls?.hide()
+            previewVideo?.stopPlayback()
+            previewVideo = null
+            activePreview = null
+        }
+        dialog.setContentView(layout)
+        dialog.show()
+        when {
+            mime.startsWith("video/") -> {
+                val video = VideoView(this)
+                frame.addView(video, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+                val play = button("Play", primary = true, icon = "play") {}.apply { isEnabled = false }
+                layout.add(play, 8)
+                val controls = MediaController(this)
+                video.setMediaController(controls)
+                previewControls = controls
+                previewVideo = video
+                video.setOnPreparedListener {
+                    status.visibility = View.GONE
+                    play.isEnabled = true
+                    video.seekTo(1)
+                }
+                play.setOnClickListener {
+                    if (video.isPlaying) video.pause() else video.start()
+                    controls.show()
+                }
+                video.setOnErrorListener { _, _, _ ->
+                    play.isEnabled = false
+                    status.visibility = View.VISIBLE
+                    status.text = "This video can’t be previewed. Try opening it in another app."
+                    true
+                }
+                video.setVideoURI(uri)
+            }
+            mime.startsWith("image/") -> {
+                val image = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    contentDescription = name
+                }
+                frame.addView(image, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+                worker.execute {
+                    val decoded = runCatching {
+                        val source = android.graphics.ImageDecoder.createSource(contentResolver, uri)
+                        android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                            val width = info.size.width
+                            val height = info.size.height
+                            val scale = minOf(1.0, 1440.0 / maxOf(width, height, 1))
+                            decoder.setTargetSize(maxOf(1, (width * scale).toInt()), maxOf(1, (height * scale).toInt()))
+                        }
+                    }.getOrNull()
+                    runOnUiThread {
+                        if (!dialog.isShowing || isDestroyed) return@runOnUiThread
+                        if (decoded == null) status.text = "This image can’t be previewed. Try opening it in another app."
+                        else {
+                            image.setImageDrawable(decoded)
+                            status.visibility = View.GONE
+                        }
+                    }
+                }
+            }
+            else -> status.text = "Preview isn’t available for this file type."
         }
     }
 

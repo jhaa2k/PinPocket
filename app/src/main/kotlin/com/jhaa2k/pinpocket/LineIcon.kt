@@ -31,6 +31,8 @@ internal class LineIcon(private val kind: String, color: Int) : Drawable() {
         fun circle(x: Float, y: Float, r: Float) = canvas.drawCircle(x, y, r, paint)
         fun box(l: Float, t: Float, r: Float, b: Float) = canvas.drawRoundRect(l, t, r, b, 2f, 2f, paint)
         when (kind) {
+            "play" -> line(8,5,19,12,8,19,8,5)
+            "close" -> { line(6,6,18,18); line(18,6,6,18) }
             "home" -> { line(3,11,12,4,21,11); line(5,10,5,20,10,20,10,15,14,15,14,20,19,20,19,10) }
             "download" -> { line(12,4,12,15); line(8,11,12,15,16,11); line(4,16,4,20,20,20,20,16) }
             "bookmark" -> line(6,4,18,4,18,20,12,16,6,20,6,4)
