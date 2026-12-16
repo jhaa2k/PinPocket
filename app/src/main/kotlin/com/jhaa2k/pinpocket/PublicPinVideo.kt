@@ -150,6 +150,7 @@ internal object PublicPinVideo {
                 connection.inputStream.use { from ->
                     val buffer = ByteArray(8192)
                     while (bytes.size() < maxBytes) {
+                        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
                         val count = from.read(buffer, 0, minOf(buffer.size, maxBytes - bytes.size()))
                         if (count <= 0) break
                         bytes.write(buffer, 0, count)

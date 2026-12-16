@@ -8,3 +8,5 @@
 6. Verify YouTube, Instagram and other recognized post links only open or bookmark. Check no device import button and that PinPocket does not appear as an image/video share target.
 7. Check previously saved and previously imported files remain in Downloads and preview/share correctly. Retry a failed Pinterest download and ensure it goes back to preview.
 8. Check dark/light themes, TalkBack focus order, 150% text, 320dp width, and that Android 15 system bars don't overlap controls.
+
+9. On a valid Pin with a slow or unavailable poster, confirm Play preview and Download file are available as soon as the video response is verified. First tap should open Downloads with one queue entry; if a remote file was removed after preview, the row should show the reason and offer a fresh lookup.
