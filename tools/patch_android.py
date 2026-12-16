@@ -33,6 +33,8 @@ for name in ("build.gradle.kts", "build.gradle"):
         t = g.read_text()
         t = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", t)
         t = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 24", t)
+        t = re.sub(r"ndkVersion\s*=\s*flutter\.ndkVersion", 'ndkVersion = "27.0.12077973"', t)
+        t = re.sub(r"ndkVersion\s+flutter\.ndkVersion", 'ndkVersion "27.0.12077973"', t)
         g.write_text(t)
 
 print("Android project patched.")

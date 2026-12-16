@@ -11,4 +11,5 @@ rm -rf lib && cp -r "$tmp"/lib .
 rm -f test/widget_test.dart
 python3 tools/patch_android.py
 flutter pub get
+python3 tools/align_sharing_jvm.py
 echo "Done. Connect a phone and run: flutter run   |   or build: flutter build apk --release"
