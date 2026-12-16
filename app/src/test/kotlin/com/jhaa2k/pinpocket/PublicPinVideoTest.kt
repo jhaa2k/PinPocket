@@ -41,4 +41,30 @@ class PublicPinVideoTest {
         assertFalse(PublicPinVideo.expectedRoute(URI("https://pinterest.com.example.org/pin/12345/")))
         assertFalse(PublicPinVideo.expectedRoute(URI("http://pin.it/abc123")))
     }
+
+    @Test fun shareAndLoginTrackingResolveToTheCanonicalPublicPage() {
+        val canonical = URI("https://www.pinterest.com/pin/12345/")
+        assertEquals(canonical, PublicPinVideo.canonicalPin(URI("https://www.pinterest.com/pin/12345/sent/?tracking=share")))
+        assertEquals(canonical, PublicPinVideo.publicPinFromLogin(
+            URI("https://www.pinterest.com/login/?next=%2Fpin%2F12345%2Fsent%2F%3Ftracking%3Dshare")
+        ))
+        assertNull(PublicPinVideo.publicPinFromLogin(
+            URI("https://www.pinterest.com/login/?next=https%3A%2F%2Ftest.example%2Fpin%2F12345%2F")
+        ))
+        assertNull(PublicPinVideo.publicPinFromLogin(
+            URI("https://www.pinterest.com/login/?next=%2Fpin%2F123%2F&next=%2Fpin%2F456%2F")
+        ))
+    }
+
+    @Test fun publicVideoObjectCanExposeADirectMp4WithoutOpenGraph() {
+        val html = """
+            <script type="application/ld+json">
+            {"@context":"https://schema.org","@type":"VideoObject",
+             "contentUrl":"https:\/\/v1.pinimg.com\/videos\/sample.mp4"}
+            </script>
+        """.trimIndent()
+        assertEquals("https://v1.pinimg.com/videos/sample.mp4", PublicPinVideo.advertisedVideo(html)?.uri?.toString())
+        assertNull(PublicPinVideo.advertisedVideo(html.replace("VideoObject", "Article")))
+        assertNull(PublicPinVideo.advertisedVideo(html.replace(".mp4", ".m3u8")))
+    }
 }

@@ -3,6 +3,7 @@ package com.jhaa2k.pinpocket
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URLDecoder
 import java.util.Locale
 
 /** Looks only at publicly advertised video files. Does not use an account or WebView. */
@@ -15,12 +16,16 @@ internal object PublicPinVideo {
     }
 
     private val webHosts = setOf("www.pinterest.com", "pinterest.com")
-    private val pinPath = Regex("""/pin/[0-9]{1,32}(?:/sent)?/?""")
+    private val pinPath = Regex("""/pin/([0-9]{1,32})(?:/sent)?/?""")
     private val shortPath = Regex("""/[A-Za-z0-9_-]{1,64}/?""")
     private val redirectPath = Regex("""/url_shortener/[A-Za-z0-9_-]{1,64}/redirect/?""")
     private val meta = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val attribute = Regex("""([a-zA-Z_:][a-zA-Z0-9_:\-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))""")
     private val explicitOptOut = Regex("""["'](?:is_video_download_enabled|video_download_enabled|allow_video_download|isVideoDownloadEnabled|videoDownloadEnabled|allowVideoDownload)["']\s*:\s*false\b""", RegexOption.IGNORE_CASE)
+    private val jsonLd = Regex("""<script\b([^>]{0,2048})>([\s\S]{0,131072}?)</script\s*>""", RegexOption.IGNORE_CASE)
+    private val jsonLdType = Regex("""\btype\s*=\s*["']application/ld\+json["']""", RegexOption.IGNORE_CASE)
+    private val videoObject = Regex("\"@type\"\\s*:\\s*\"VideoObject\"")
+    private val videoContent = Regex("\"contentUrl\"\\s*:\\s*\"([^\"]{1,2048})\"")
     private val videoKeys = setOf("og:video:secure_url", "og:video:url", "og:video")
     private val redirects = setOf(301, 302, 303, 307, 308)
     private const val maxBytes = 2 * 1024 * 1024
@@ -42,6 +47,25 @@ internal object PublicPinVideo {
             uri.host?.lowercase(Locale.ROOT) in webHosts &&
             uri.rawPath.orEmpty().trimEnd('/') in setOf("/login", "/signup")
 
+    // Strip share-only tracking and query data, not authentication requirements.
+    internal fun canonicalPin(uri: URI): URI? {
+        if (!expectedRoute(uri) || uri.host?.lowercase(Locale.ROOT) !in webHosts) return null
+        val id = pinPath.matchEntire(uri.rawPath.orEmpty())?.groupValues?.get(1) ?: return null
+        return URI("https://www.pinterest.com/pin/$id/")
+    }
+
+    internal fun publicPinFromLogin(uri: URI): URI? {
+        if (!isLogin(uri) || uri.rawUserInfo != null || (uri.port != -1 && uri.port != 443)) return null
+        val raw = uri.rawQuery?.split('&')?.singleOrNull { it.startsWith("next=") } ?: return null
+        if (raw.length > 1500) return null
+        val target = runCatching {
+            URI(URLDecoder.decode(raw.substringAfter('='), "UTF-8"))
+        }.getOrNull() ?: return null
+        if (target.isAbsolute || target.rawAuthority != null ||
+            !pinPath.matches(target.rawPath.orEmpty())) return null
+        return canonicalPin(URI("https://www.pinterest.com").resolve(target))
+    }
+
     internal fun advertisedVideo(html: String): PinLinks.Result? {
         if (html.length > maxBytes || explicitOptOut.containsMatchIn(html)) return null
         val links = meta.findAll(html).mapNotNull { tag ->
@@ -56,7 +80,15 @@ internal object PublicPinVideo {
             PinLinks.classify(value)?.takeIf { it.kind == PinLinks.Kind.VIDEO }
         }.distinctBy { it.uri }.take(2).toList()
         // Multiple distinct videos do not tell us which file belongs to the requested Pin.
-        return links.singleOrNull()
+        if (links.isNotEmpty()) return links.singleOrNull()
+        // Search declared VideoObject content URLs only, not arbitrary URLs or manifests.
+        return jsonLd.findAll(html).filter { jsonLdType.containsMatchIn(it.groupValues[1]) }
+            .map { it.groupValues[2] }
+            .filter { videoObject.containsMatchIn(it) }
+            .flatMap { videoContent.findAll(it) }
+            .mapNotNull { PinLinks.classify(it.groupValues[1].replace("\\/", "/")) }
+            .filter { it.kind == PinLinks.Kind.VIDEO }
+            .distinctBy { it.uri }.take(2).toList().singleOrNull()
     }
 
     fun lookup(link: PinLinks.Result): Result {
@@ -71,10 +103,15 @@ internal object PublicPinVideo {
     }
 
     private fun fetch(start: URI): Result {
-        var next = start
+        var next = canonicalPin(start) ?: start
         val seen = mutableSetOf<URI>()
-        repeat(6) {
-            if (isLogin(next)) return Result.LoginRequired
+        repeat(7) {
+            if (isLogin(next)) {
+                val publicPin = publicPinFromLogin(next) ?: return Result.LoginRequired
+                if (publicPin in seen) return Result.LoginRequired
+                next = publicPin
+            }
+            next = canonicalPin(next) ?: next
             if (!expectedRoute(next) || !seen.add(next)) return Result.NotAvailable
 
             val connection = next.toURL().openConnection() as HttpURLConnection
