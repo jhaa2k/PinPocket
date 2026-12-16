@@ -10,7 +10,12 @@ import java.util.Locale
 internal object PublicPinVideo {
     sealed interface Result {
         data class File(val link: PinLinks.Result, val poster: PinLinks.Result? = null) : Result
+        data class PosterOnly(val poster: PinLinks.Result) : Result
+        data object DownloadsDisabled : Result
         data object LoginRequired : Result
+        data object AccessDenied : Result
+        data object Removed : Result
+        data object TemporarilyUnavailable : Result
         data object NotAvailable : Result
         data object NetworkError : Result
     }
@@ -27,6 +32,8 @@ internal object PublicPinVideo {
     private val videoObject = Regex("\"@type\"\\s*:\\s*\"VideoObject\"")
     private val videoContent = Regex("\"contentUrl\"\\s*:\\s*\"([^\"]{1,2048})\"")
     private val videoKeys = setOf("og:video:secure_url", "og:video:url", "og:video")
+    // Pinterest can return a sign-in redirect inside an HTTP 200 page. Do not execute it.
+    private val authGate = Regex("""window\.__PWS_REDIRECT_PENDING__\s*=\s*["']auth_gate["']""")
     private val redirects = setOf(301, 302, 303, 307, 308)
     private const val maxBytes = 2 * 1024 * 1024
 
@@ -105,6 +112,19 @@ internal object PublicPinVideo {
         }.distinctBy { it.uri }.take(2).toList().singleOrNull()
     }
 
+    internal fun readPublicPage(html: String, afterLoginRedirect: Boolean = false): Result {
+        if (authGate.containsMatchIn(html)) return Result.LoginRequired
+        if (explicitOptOut.containsMatchIn(html)) return Result.DownloadsDisabled
+        val file = advertisedVideo(html)
+        val poster = advertisedPoster(html)
+        return when {
+            file != null -> Result.File(file, poster)
+            afterLoginRedirect -> Result.LoginRequired
+            poster != null -> Result.PosterOnly(poster)
+            else -> Result.NotAvailable
+        }
+    }
+
     fun lookup(link: PinLinks.Result): Result {
         if (link.kind != PinLinks.Kind.PIN || !expectedRoute(link.uri)) return Result.NotAvailable
         return try {
@@ -119,8 +139,10 @@ internal object PublicPinVideo {
     private fun fetch(start: URI): Result {
         var next = canonicalPin(start) ?: start
         val seen = mutableSetOf<URI>()
+        var afterLoginRedirect = false
         repeat(7) {
             if (isLogin(next)) {
+                afterLoginRedirect = true
                 val publicPin = publicPinFromLogin(next) ?: return Result.LoginRequired
                 if (publicPin in seen) return Result.LoginRequired
                 next = publicPin
@@ -141,7 +163,12 @@ internal object PublicPinVideo {
                     next = next.resolve(location)
                     return@repeat
                 }
-                if (status == 401) return Result.LoginRequired
+                when (status) {
+                    401 -> return Result.LoginRequired
+                    403 -> return Result.AccessDenied
+                    404, 410 -> return Result.Removed
+                    408, 429, in 500..599 -> return Result.TemporarilyUnavailable
+                }
                 if (status != 200 || next.host?.lowercase(Locale.ROOT) !in webHosts ||
                     !connection.contentType.orEmpty().contains("text/html", ignoreCase = true)
                 ) return Result.NotAvailable
@@ -156,9 +183,7 @@ internal object PublicPinVideo {
                         bytes.write(buffer, 0, count)
                     }
                 }
-                val html = bytes.toString(Charsets.UTF_8.name())
-                val file = advertisedVideo(html) ?: return Result.NotAvailable
-                return Result.File(file, advertisedPoster(html))
+                return readPublicPage(bytes.toString(Charsets.UTF_8.name()), afterLoginRedirect)
             } finally {
                 connection.disconnect()
             }

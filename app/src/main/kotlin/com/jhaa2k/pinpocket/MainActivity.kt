@@ -56,7 +56,8 @@ class MainActivity : Activity() {
     private sealed interface LinkPreview {
         data object Loading : LinkPreview
         data class Ready(val media: VerifiedMedia, val image: android.graphics.Bitmap? = null) : LinkPreview
-        data class Unavailable(val reason: String, val retry: Boolean = false) : LinkPreview
+        data class Unavailable(val reason: String, val retry: Boolean = false,
+                               val image: android.graphics.Bitmap? = null) : LinkPreview
     }
     private var activePreview: android.app.Dialog? = null
     private var previewVideo: VideoView? = null
@@ -399,6 +400,18 @@ class MainActivity : Activity() {
                         resultCard.add(text(state.reason, 14f, muted).apply {
                             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                         })
+                        state.image?.let { bitmap ->
+                            val thumbnail = ImageView(this).apply {
+                                setImageBitmap(bitmap)
+                                scaleType = ImageView.ScaleType.FIT_CENTER
+                                contentDescription = "Pinterest thumbnail"
+                                clipToOutline = true
+                                background = this@MainActivity.background(bg, 16)
+                            }
+                            resultCard.addView(thumbnail, LinearLayout.LayoutParams(-1, dp(172)).apply {
+                                topMargin = dp(8)
+                            })
+                        }
                         if (state.retry) resultCard.add(button("Try again", icon = "retry") {
                             cancelPreview()
                             refreshLinkPreview()
@@ -477,10 +490,25 @@ class MainActivity : Activity() {
         val (file, poster) = if (source.kind == PinLinks.Kind.PIN) {
             when (val result = PublicPinVideo.lookup(source)) {
                 is PublicPinVideo.Result.File -> result.link to result.poster
+                is PublicPinVideo.Result.PosterOnly -> {
+                    val reason = "Preview only. Pinterest didn’t provide a downloadable video file."
+                    publish(LinkPreview.Unavailable(reason))
+                    val image = runCatching { previewImage(result.poster) }.getOrNull()
+                    if (image != null) publish(LinkPreview.Unavailable(reason, image = image))
+                    return
+                }
                 PublicPinVideo.Result.LoginRequired ->
-                    return publish(LinkPreview.Unavailable("This Pin needs a Pinterest login. No downloadable preview is available."))
+                    return publish(LinkPreview.Unavailable("Pinterest asks you to sign in for this Pin. Open Pin to view it in Pinterest."))
+                PublicPinVideo.Result.DownloadsDisabled ->
+                    return publish(LinkPreview.Unavailable("Downloads are turned off for this Pin."))
+                PublicPinVideo.Result.AccessDenied ->
+                    return publish(LinkPreview.Unavailable("Pinterest denied access to this Pin. Open Pin to check it."))
+                PublicPinVideo.Result.Removed ->
+                    return publish(LinkPreview.Unavailable("Pinterest says this Pin is unavailable. Check the link."))
+                PublicPinVideo.Result.TemporarilyUnavailable ->
+                    return publish(LinkPreview.Unavailable("Pinterest is temporarily unavailable. Try again shortly.", true))
                 PublicPinVideo.Result.NotAvailable ->
-                    return publish(LinkPreview.Unavailable("This Pin doesn’t expose a supported downloadable video."))
+                    return publish(LinkPreview.Unavailable("Pinterest didn’t provide a downloadable MP4 or WebM for this Pin."))
                 PublicPinVideo.Result.NetworkError ->
                     return publish(LinkPreview.Unavailable("Couldn’t reach Pinterest. Check your connection and try again.", true))
             }

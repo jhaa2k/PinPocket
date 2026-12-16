@@ -67,4 +67,25 @@ class PublicPinVideoTest {
         assertNull(PublicPinVideo.advertisedVideo(html.replace("VideoObject", "Article")))
         assertNull(PublicPinVideo.advertisedVideo(html.replace(".mp4", ".m3u8")))
     }
+
+    @Test fun http200LoginShellIsNotMistakenForAnUnsupportedPublicPin() {
+        val shell = """
+            <html><script>window.__PWS_REDIRECT_PENDING__="auth_gate";
+            window.location.replace("/login/?next=%2Fpin%2F12345%2F")</script></html>
+        """.trimIndent()
+        assertEquals(PublicPinVideo.Result.LoginRequired, PublicPinVideo.readPublicPage(shell))
+        assertEquals(PublicPinVideo.Result.LoginRequired,
+            PublicPinVideo.readPublicPage("<html></html>", afterLoginRedirect = true))
+        assertEquals(PublicPinVideo.Result.NotAvailable, PublicPinVideo.readPublicPage("<html></html>"))
+    }
+
+    @Test fun publicFilePosterAndDownloadOptOutRemainSeparate() {
+        val poster = """<meta property="og:image" content="https://i.pinimg.com/example.jpg">"""
+        val video = """<meta property="og:video" content="https://v.pinimg.com/clip.mp4">"""
+        assertTrue(PublicPinVideo.readPublicPage(poster) is PublicPinVideo.Result.PosterOnly)
+        assertTrue(PublicPinVideo.readPublicPage(poster + video) is PublicPinVideo.Result.File)
+        assertEquals(PublicPinVideo.Result.DownloadsDisabled, PublicPinVideo.readPublicPage(
+            poster + video + """<script>{"video_download_enabled":false}</script>"""
+        ))
+    }
 }
