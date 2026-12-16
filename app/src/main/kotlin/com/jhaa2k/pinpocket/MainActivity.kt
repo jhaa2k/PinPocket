@@ -10,6 +10,7 @@ import android.app.DownloadManager
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.provider.MediaStore
+import android.provider.DocumentsContract
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -123,7 +124,12 @@ class MainActivity : Activity() {
     @Deprecated("Activity result callback for the platform document picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 51 || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
+        if (requestCode == 52) {
+            data?.data?.let(::showStatusFiles)
+            return
+        }
+        if (requestCode != 51) return
         val picked = data?.data?.takeIf { it.scheme == "content" } ?: return
         if (importingMedia) return
         if (destination == 0 && ::input.isInitialized) draft = input.text.toString()
@@ -140,6 +146,76 @@ class MainActivity : Activity() {
                 .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*")), 51)
         } catch (_: android.content.ActivityNotFoundException) {
             Toast.makeText(this, "No file picker is available.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun pickStatusFolder() {
+        android.app.AlertDialog.Builder(this).setTitle("WhatsApp Status")
+            .setMessage("Choose the .Statuses folder under WhatsApp → Media. If your file picker has Show hidden files, turn it on. PinPocket copies only the file you select. If you can’t access the folder, import a copy the sender shared with you.")
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Import file") { _, _ -> pickMedia() }
+            .setPositiveButton("Choose folder") { _, _ ->
+                val hint = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:Android/media/com.whatsapp/WhatsApp/Media"
+                )
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        .putExtra(DocumentsContract.EXTRA_INITIAL_URI, hint), 52)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    pickMedia()
+                }
+            }.show()
+    }
+
+    private fun showStatusFiles(tree: Uri) {
+        if (importingMedia) return
+        if (destination == 0 && ::input.isInitialized) draft = input.text.toString()
+        worker.execute {
+            val result = runCatching {
+                require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree))
+                val id = DocumentsContract.getTreeDocumentId(tree)
+                val root = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                val nameColumn = DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                val folderName = contentResolver.query(root, arrayOf(nameColumn), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                require(folderName == ".Statuses")
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+                val files = mutableListOf<Pair<String, Uri>>()
+                contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    nameColumn, DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null)
+                    ?.use { cursor ->
+                        var scanned = 0
+                        while (scanned++ < 500 && files.size < 100 && cursor.moveToNext()) {
+                            val childId = cursor.getString(0) ?: continue
+                            val mime = cursor.getString(2)?.lowercase(java.util.Locale.ROOT)
+                            if (MediaFormats.extension(mime) == null) continue
+                            val name = cursor.getString(1) ?: "Status file"
+                            if (name.startsWith('.')) continue
+                            files += name to DocumentsContract.buildDocumentUriUsingTree(tree, childId)
+                        }
+                    } ?: error("Folder read failed")
+                files.toList()
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || importingMedia) return@runOnUiThread
+                val files = result.getOrNull().orEmpty()
+                val dialog = android.app.AlertDialog.Builder(this).setTitle("Choose a status to save")
+                    .setNegativeButton("Cancel", null)
+                if (files.isEmpty()) {
+                    dialog.setMessage(if (result.isFailure)
+                        "Couldn’t read .Statuses. Select that folder specifically, or import a copy from your phone."
+                        else "No supported files in this folder. Only files still available on your device appear.")
+                        .setPositiveButton("Import file") { _, _ -> pickMedia() }
+                } else {
+                    dialog.setItems(files.map { it.first }.toTypedArray()) { _, index ->
+                        importMedia(files[index].second)
+                    }
+                }
+                dialog.show()
+            }
         }
     }
 
@@ -294,7 +370,7 @@ class MainActivity : Activity() {
     }
 
     private fun home() {
-        body.add(text("Paste a Pinterest link or share it to PinPocket.", 15f, muted), 6)
+        body.add(text("Paste a social link or share it to PinPocket.", 15f, muted), 6)
         val card = column().apply {
             background = this@MainActivity.background(panel, 24)
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -306,7 +382,7 @@ class MainActivity : Activity() {
         }
         val busy = lookingUpPin || checkingDownload
         input = EditText(this).apply {
-            hint = "Pinterest or media link"
+            hint = "Paste a link"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_GO
@@ -337,13 +413,46 @@ class MainActivity : Activity() {
             }
         }.apply { isEnabled = !busy })
         card.add(field)
-        card.add(button(
+        val submit = button(
             when {
                 lookingUpPin -> "Finding video…"
                 checkingDownload -> "Preparing download…"
                 else -> "Download file"
             }, primary = true, icon = "download", action = ::submitDownload
-        ).apply { isEnabled = !busy; alpha = if (busy) .7f else 1f }, 8)
+        ).apply { isEnabled = !busy; alpha = if (busy) .7f else 1f }
+        card.add(submit, 8)
+        val socialNote = text("", 14f, muted)
+        val bookmark = button("Save link", icon = "bookmark") {
+            draft = input.text.toString()
+            SocialLinks.parse(draft)?.let { saveLink(it.uri.toString()) }
+        }
+        card.add(socialNote, 8)
+        card.add(bookmark, 8)
+        fun updateLinkActions() {
+            val value = input.text.toString()
+            val social = if (!busy && PinLinks.parse(value) == null) SocialLinks.parse(value) else null
+            socialNote.visibility = if (social == null) View.GONE else View.VISIBLE
+            bookmark.visibility = socialNote.visibility
+            if (social != null) {
+                submit.text = "Open ${social.platform.label}"
+                socialNote.text = "Post link · Use the original app’s download option when available."
+            } else if (!busy) {
+                submit.text = "Download file"
+            }
+            val graphic = LineIcon(if (social == null) "download" else "open", bg).apply {
+                setBounds(0, 0, dp(20), dp(20))
+            }
+            submit.setCompoundDrawablesRelative(graphic, null, null, null)
+        }
+        input.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                candidate = null
+                updateLinkActions()
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        updateLinkActions()
         if (busy) card.add(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = true
             indeterminateTintList = ColorStateList.valueOf(accent)
@@ -356,6 +465,10 @@ class MainActivity : Activity() {
             val picked = mediaToImport
             if (picked == null) pickMedia() else importMedia(picked)
         }.apply { isEnabled = !importingMedia && !busy }, 12)
+        body.add(button("WhatsApp Status", icon = "file") {
+            draft = input.text.toString()
+            pickStatusFolder()
+        }.apply { isEnabled = !importingMedia && !busy }, 8)
         if (message.isNotBlank()) body.add(text(message, 14f, muted).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }, 14)
@@ -376,7 +489,16 @@ class MainActivity : Activity() {
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             ?.hideSoftInputFromWindow(input.windowToken, 0)
         when (link?.kind) {
-            null -> { message = "Enter a supported Pinterest Pin or direct media link."; show() }
+            null -> {
+                val social = SocialLinks.parse(draft)
+                if (social != null) {
+                    message = ""
+                    open(Uri.parse(social.uri.toString()))
+                } else {
+                    message = "Enter a supported social post or Pinterest media link."
+                    show()
+                }
+            }
             PinLinks.Kind.PIN -> downloadFromPin(link)
             else -> download(link)
         }
@@ -478,7 +600,7 @@ class MainActivity : Activity() {
         } else {
             items.put(JSONObject().put("url", url))
             prefs.edit().putString("items", items.toString()).apply()
-            message = "Pin link saved."
+            message = "Link saved to your library."
         }
         show()
     }
@@ -573,7 +695,7 @@ class MainActivity : Activity() {
     private fun library(downloadsOnly: Boolean) {
         val all = entries()
         val rows = (all.length() - 1 downTo 0).filter { (all.getJSONObject(it).has("download") || all.getJSONObject(it).has("localUri")) == downloadsOnly }
-        body.add(text(if (downloadsOnly) "Your files and download status." else "Saved Pin links, stored on this device.", 15f, muted), 8)
+        body.add(text(if (downloadsOnly) "Your files and download status." else "Saved social links, stored on this device.", 15f, muted), 8)
         if (rows.isEmpty()) {
             body.add(text(if (downloadsOnly) "No downloads yet." else "No saved links yet.", 20f, ink, true), 28)
             body.add(button("Add a link", true) { destination = 0; show() }, 12)
@@ -590,6 +712,7 @@ class MainActivity : Activity() {
             body.add(column().apply {
                 background = this@MainActivity.background(panel, 16)
                 setPadding(dp(12), dp(12), dp(12), dp(12))
+                if (!downloadsOnly) add(text(SocialLinks.parse(url)?.platform?.label ?: "Pinterest", 12f, accent, true))
                 add(text(if (downloadsOnly) item.optString("name", "Download") else url, 15f, ink, true))
                 if (downloadsOnly) {
                     val label = text(if (localUri != null) "Saved to Downloads" else state?.second ?: "File no longer available",
@@ -600,9 +723,9 @@ class MainActivity : Activity() {
                 }
                 val rowActions = mutableListOf<View>()
                 if (!downloadsOnly) {
-                    rowActions += button("Open Pin", icon = "open") { open(Uri.parse(url)) }
-                    rowActions += iconAction("Copy Pin link", "copy") {
-                        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Pin link", url))
+                    rowActions += button("Open original", icon = "open") { open(Uri.parse(url)) }
+                    rowActions += iconAction("Copy link", "copy") {
+                        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Social link", url))
                         if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(this@MainActivity, "Link copied.", Toast.LENGTH_SHORT).show()
                     }
                 } else if (saved) {
@@ -687,7 +810,7 @@ class MainActivity : Activity() {
             show()
         }, 8)
         body.add(text("Privacy", 19f, ink, true), 20)
-        body.add(text("No account, ads or app analytics. Pins and download history are stored on this phone. The website sees requests when you open or download a link.", 15f, muted), 8)
+        body.add(text("No account, ads or app analytics. Saved links and download history are stored on this phone. The website sees requests when you open or download a link.", 15f, muted), 8)
         body.add(text("About", 19f, ink, true), 24)
         body.add(text("PinPocket is an independent app and isn't affiliated with Pinterest. Download only media you have permission to save.", 15f, muted), 8)
     }

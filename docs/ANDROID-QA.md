@@ -19,3 +19,8 @@ A successful test of step 3 is not evidence that step 4 works with the same Pin 
 - Leave Downloads open during a transfer: status should update and show Open file / Share on completion, without pressing Refresh.
 - Try Import from phone with an MP4 and PNG; verify Open file from Downloads. Cancel the picker and verify the existing draft is retained.
 - At 320dp width and large font scale, check the composer, tab row and row actions. Use TalkBack to identify icon-only actions.
+
+- [ ] Paste and Android-share post links for Instagram, Facebook, TikTok, X, YouTube and Threads; confirm source button, bookmark and reopening. No download is queued for those post links.
+- [ ] Paste a Pinterest direct media URL after a social link; confirm the source buttons disappear and Download returns without restarting.
+- [ ] WhatsApp Status: choose `.Statuses`, cancel without copying, reopen and select one file. Confirm only that file appears in Downloads and the original is untouched.
+- [ ] On an Android 11 device whose picker hides `.Statuses`, verify Import file still opens and saves a supported local file. Selecting any other folder must not list its files.
