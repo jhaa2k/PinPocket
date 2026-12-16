@@ -1,0 +1,42 @@
+name: Android signed candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: android-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build unsigned release
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          gradle --no-daemon testDebugUnitTest lintRelease assembleRelease
+      - name: Sign and verify Universal APK
+        env:
+          PINPOCKET_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          PINPOCKET_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          PINPOCKET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PINPOCKET_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PINPOCKET_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: bash scripts/sign-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PinPocket-signed-candidate
+          path: |
+            out/PinPocket-universal.apk
+            out/SHA256SUMS
+          if-no-files-found: error
