@@ -1,6 +1,11 @@
 package com.jhaa2k.pinpocket
 
 import android.app.Activity
+import android.content.ClipData
+import android.graphics.drawable.RippleDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.inputmethod.EditorInfo
 import android.app.DownloadManager
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -48,8 +53,27 @@ class MainActivity : Activity() {
     private var pinLookupVersion = 0
     private var mediaToImport: Uri? = null
     private var importingMedia = false
+    private val refresh = Handler(Looper.getMainLooper())
+    private val downloadLabels = mutableMapOf<Long, Pair<Int, TextView>>()
+    private val refreshDownloads = object : Runnable {
+        override fun run() {
+            if (destination != 1 || isDestroyed) return
+            for ((id, entry) in downloadLabels) {
+                val state = status(id)
+                if (state?.first != entry.first && (state == null ||
+                        state.first == DownloadManager.STATUS_SUCCESSFUL ||
+                        state.first == DownloadManager.STATUS_FAILED)) {
+                    show()
+                    return
+                }
+                entry.second.text = state?.second ?: "File no longer available"
+            }
+            if (downloadLabels.isNotEmpty()) refresh.postDelayed(this, 1200)
+        }
+    }
 
     override fun onDestroy() {
+        refresh.removeCallbacksAndMessages(null)
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -89,6 +113,34 @@ class MainActivity : Activity() {
         super.onResume()
         if (previousResume && destination in 1..2) show()
         previousResume = true
+    }
+
+    override fun onStop() {
+        refresh.removeCallbacks(refreshDownloads)
+        super.onStop()
+    }
+
+    @Deprecated("Activity result callback for the platform document picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 51 || resultCode != RESULT_OK) return
+        val picked = data?.data?.takeIf { it.scheme == "content" } ?: return
+        if (importingMedia) return
+        if (destination == 0 && ::input.isInitialized) draft = input.text.toString()
+        mediaToImport = picked
+        importMedia(picked)
+    }
+
+    private fun pickMedia() {
+        @Suppress("DEPRECATION")
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*")), 51)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, "No file picker is available.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun receive(intent: Intent?) {
@@ -134,24 +186,58 @@ class MainActivity : Activity() {
         addView(child, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) })
     }
 
-    private fun button(label: String, primary: Boolean = false, action: () -> Unit) =
-        Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 14f
-            minimumHeight = dp(48)
-            minHeight = dp(48)
-            minimumWidth = 0
-            minWidth = 0
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            setTextColor(if (primary) bg else ink)
-            backgroundTintList = ColorStateList.valueOf(if (primary) accent else -1)
-            background = this@MainActivity.background(if (primary) accent else panel, 14)
-            if (!primary) backgroundTintList = null
-            setOnClickListener { action() }
+    private fun button(
+        label: String,
+        primary: Boolean = false,
+        icon: String? = null,
+        small: Boolean = false,
+        action: () -> Unit
+    ) = Button(this).apply {
+        val foreground = if (primary) bg else ink
+        text = if (small) "" else label
+        if (small) {
+            contentDescription = label
+            tooltipText = label
         }
+        isAllCaps = false
+        textSize = 14f
+        gravity = Gravity.CENTER
+        minimumHeight = dp(48)
+        minHeight = dp(48)
+        minimumWidth = dp(48)
+        minWidth = dp(48)
+        setPadding(dp(if (small) 12 else 14), dp(8), dp(if (small) 12 else 14), dp(8))
+        setTextColor(foreground)
+        backgroundTintList = null
+        background = RippleDrawable(
+            ColorStateList.valueOf(if (primary) 0x26000000 else 0x209B79EE),
+            this@MainActivity.background(if (primary) accent else panel, 16), null
+        )
+        if (icon != null) {
+            val image = LineIcon(icon, foreground).apply { setBounds(0, 0, dp(20), dp(20)) }
+            compoundDrawablePadding = if (small) 0 else dp(8)
+            setCompoundDrawablesRelative(image, null, null, null)
+        }
+        setOnClickListener { action() }
+    }
+
+    private fun iconAction(label: String, icon: String, action: () -> Unit) =
+        button(label, icon = icon, small = true, action = action)
+
+    private fun actions(vararg buttons: View) = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(LinearLayout(this@MainActivity).apply {
+            buttons.forEachIndexed { index, view ->
+                addView(view, LinearLayout.LayoutParams(-2, -2).apply {
+                    if (index > 0) marginStart = dp(8)
+                })
+            }
+        })
+    }
 
     private fun show() {
+        refresh.removeCallbacks(refreshDownloads)
+        downloadLabels.clear()
         window.statusBarColor = bg
         window.navigationBarColor = bg
         @Suppress("DEPRECATION")
@@ -179,7 +265,8 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 titles.forEachIndexed { i, title ->
-                    addView(button(title, i == destination) {
+                    addView(button(title, i == destination, listOf("home", "download", "bookmark", "settings")[i],
+                        small = i != destination) {
                         if (destination == 0 && ::input.isInitialized) draft = input.text.toString()
                         destination = i
                         show()
@@ -193,70 +280,105 @@ class MainActivity : Activity() {
         setContentView(root)
         root.isFocusableInTouchMode = true
         root.requestFocus()
-        body.add(text("PINPOCKET", 12f, accent, true))
+        if (destination == 0) body.add(text("PINPOCKET", 12f, accent, true))
         body.add(text(if (destination == 0) "Save what inspires you." else titles[destination], 28f, ink, true), 8)
         when (destination) {
             0 -> home()
-            1 -> library(true)
+            1 -> {
+                library(true)
+                if (downloadLabels.isNotEmpty()) refresh.postDelayed(refreshDownloads, 900)
+            }
             2 -> library(false)
             3 -> settings()
         }
     }
 
     private fun home() {
-        body.add(text("Paste a link or share it here from Pinterest. Your saved items stay on this phone.", 15f, muted), 8)
+        body.add(text("Paste a Pinterest link or share it to PinPocket.", 15f, muted), 6)
+        val card = column().apply {
+            background = this@MainActivity.background(panel, 24)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val field = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = this@MainActivity.background(bg, 16)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val busy = lookingUpPin || checkingDownload
         input = EditText(this).apply {
-            hint = "Paste Pinterest or media link"
+            hint = "Pinterest or media link"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_GO
             setTextColor(ink)
             setHintTextColor(muted)
             setText(draft)
             filters = arrayOf(android.text.InputFilter.LengthFilter(4096))
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = this@MainActivity.background(panel, 14)
-            minimumHeight = dp(56)
-            contentDescription = "Link to check"
+            setPadding(dp(12), dp(10), dp(4), dp(10))
+            background = null
+            minimumHeight = dp(48)
+            isEnabled = !busy
+            setOnEditorActionListener { _, id, _ ->
+                if (id == EditorInfo.IME_ACTION_GO && !busy) {
+                    submitDownload()
+                    true
+                } else false
+            }
         }
-        body.add(input, 24)
-        body.add(button("Paste from clipboard") {
-            val clipboard = getSystemService(ClipboardManager::class.java)
-            val clip = clipboard?.primaryClip
-            input.setText(if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.take(4096) else null)
-        }, 8)
-        body.add(button(
+        field.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+        field.addView(iconAction("Paste link", "paste") {
+            val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
+            val value = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.take(4096)
+            if (value.isNullOrBlank()) Toast.makeText(this, "No text to paste.", Toast.LENGTH_SHORT).show()
+            else {
+                input.setText(value)
+                input.setSelection(input.length())
+                candidate = null
+            }
+        }.apply { isEnabled = !busy })
+        card.add(field)
+        card.add(button(
             when {
-                lookingUpPin -> "Finding video file…"
-                checkingDownload -> "Checking file…"
+                lookingUpPin -> "Finding video…"
+                checkingDownload -> "Preparing download…"
                 else -> "Download file"
-            }, true
-        ) {
+            }, primary = true, icon = "download", action = ::submitDownload
+        ).apply { isEnabled = !busy; alpha = if (busy) .7f else 1f }, 8)
+        if (busy) card.add(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(accent)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, 4)
+        body.add(card, 20)
+        body.add(button(if (importingMedia) "Saving file…" else if (mediaToImport != null)
+            "Save shared media" else "Import from phone", icon = "file") {
             draft = input.text.toString()
-            val link = PinLinks.parse(draft)
-            candidate = link
-            val keyboard = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-            keyboard?.hideSoftInputFromWindow(input.windowToken, 0)
-            when (link?.kind) {
-                null -> { message = "Enter a supported Pinterest Pin or direct media link."; show() }
-                PinLinks.Kind.PIN -> downloadFromPin(link)
-                else -> download(link)
-            }
-        }.apply { isEnabled = !lookingUpPin && !checkingDownload }, 8)
-        body.add(text("Save media you own or have permission to download.", 13f, muted), 8)
-        mediaToImport?.let { picked ->
-            body.add(button(if (importingMedia) "Saving file…" else "Save shared media", true) {
-                importMedia(picked)
-            }.apply { isEnabled = !importingMedia }, 8)
-        }
-        if (message.isNotBlank()) body.add(text(message, 15f, muted).apply {
+            val picked = mediaToImport
+            if (picked == null) pickMedia() else importMedia(picked)
+        }.apply { isEnabled = !importingMedia && !busy }, 12)
+        if (message.isNotBlank()) body.add(text(message, 14f, muted).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }, 16)
-        candidate?.let { link ->
+        }, 14)
+        candidate?.takeIf { !busy && it.kind == PinLinks.Kind.PIN }?.let { link ->
             val url = link.uri.toString()
-            if (link.kind == PinLinks.Kind.PIN) {
-                body.add(button("Open in Pinterest") { open(Uri.parse(url)) }, 8)
-                body.add(button("Save Pin link") { saveLink(url) }, 8)
-            }
+            body.add(actions(
+                button("Open Pin", icon = "open") { open(Uri.parse(url)) },
+                iconAction("Save Pin link", "bookmark") { draft = input.text.toString(); saveLink(url) }
+            ), 12)
+        }
+    }
+
+    private fun submitDownload() {
+        if (lookingUpPin || checkingDownload) return
+        draft = input.text.toString()
+        val link = PinLinks.parse(draft)
+        candidate = link
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(input.windowToken, 0)
+        when (link?.kind) {
+            null -> { message = "Enter a supported Pinterest Pin or direct media link."; show() }
+            PinLinks.Kind.PIN -> downloadFromPin(link)
+            else -> download(link)
         }
     }
 
@@ -272,7 +394,7 @@ class MainActivity : Activity() {
                 if (isDestroyed || request != pinLookupVersion) return@runOnUiThread
                 lookingUpPin = false
                 when (result) {
-                    is PublicPinVideo.Result.File -> download(result.link)
+                    is PublicPinVideo.Result.File -> download(result.link, pin.uri.toString())
                     PublicPinVideo.Result.LoginRequired -> {
                         message = "This Pin requires a Pinterest login. No file was downloaded."
                         show()
@@ -361,7 +483,7 @@ class MainActivity : Activity() {
         show()
     }
 
-    private fun download(link: PinLinks.Result) {
+    private fun download(link: PinLinks.Result, sourcePin: String? = null) {
         if (checkingDownload) return
         val url = link.uri.toString()
         val items = entries()
@@ -389,28 +511,28 @@ class MainActivity : Activity() {
                 if (type == null) {
                     message = "Couldn't verify the media file. It may be unavailable or the connection may have failed."
                     destination = 0
-                    draft = url
-                    candidate = link
                     show()
-                } else enqueue(url, name, type)
+                } else enqueue(url, name, type, sourcePin)
             }
         }
     }
 
-    private fun checkMedia(link: PinLinks.Result): String? = runCatching {
+    private fun checkMedia(link: PinLinks.Result): String? = MediaFormats.probe(link.extension) { ranged ->
         val connection = link.uri.toURL().openConnection() as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
+            connection.useCaches = false
             connection.connectTimeout = 8_000
             connection.readTimeout = 8_000
-            connection.setRequestProperty("Range", "bytes=0-0")
-            MediaFormats.verifiedResponse(link.extension, connection.responseCode, connection.contentType)
+            if (ranged) connection.setRequestProperty("Range", "bytes=0-0")
+            val status = connection.responseCode
+            MediaFormats.Response(status, connection.contentType)
         } finally {
             connection.disconnect()
         }
-    }.getOrNull()
+    }
 
-    private fun enqueue(url: String, name: String, type: String) {
+    private fun enqueue(url: String, name: String, type: String, sourcePin: String?) {
         runCatching {
             downloads.enqueue(DownloadManager.Request(Uri.parse(url))
                 .setTitle(name)
@@ -420,10 +542,15 @@ class MainActivity : Activity() {
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name))
         }.onSuccess { id ->
             val items = entries()
-            items.put(JSONObject().put("url", url).put("download", id).put("name", name))
+            items.put(JSONObject().put("url", url).put("download", id).put("name", name)
+                .apply { if (sourcePin != null) put("sourcePin", sourcePin) })
             prefs.edit().putString("items", items.toString()).apply()
+            message = ""
             destination = 1
-        }.onFailure { message = "Couldn't start the download. Check available storage and try again." }
+        }.onFailure {
+            destination = 0
+            message = "Couldn't start the download. Check available storage and try again."
+        }
         show()
     }
 
@@ -452,10 +579,10 @@ class MainActivity : Activity() {
             body.add(button("Add a link", true) { destination = 0; show() }, 12)
             return
         }
-        if (downloadsOnly) body.add(button("Refresh status") { show() }, 16)
         for (index in rows) {
             val item = all.getJSONObject(index)
             val url = item.optString("url")
+            val source = item.optString("sourcePin").ifBlank { url }
             val id = item.optLong("download", -1)
             val localUri = item.optString("localUri").takeIf(String::isNotBlank)?.let(Uri::parse)
             val state = if (id >= 0) status(id) else null
@@ -464,20 +591,37 @@ class MainActivity : Activity() {
                 background = this@MainActivity.background(panel, 16)
                 setPadding(dp(12), dp(12), dp(12), dp(12))
                 add(text(if (downloadsOnly) item.optString("name", "Download") else url, 15f, ink, true))
-                if (downloadsOnly) add(text(if (localUri != null) "Saved to Downloads" else state?.second ?: "File no longer available", 14f, muted), 6)
+                if (downloadsOnly) {
+                    val label = text(if (localUri != null) "Saved to Downloads" else state?.second ?: "File no longer available",
+                        14f, muted)
+                    add(label, 6)
+                    if (state != null && !saved && state.first != DownloadManager.STATUS_FAILED)
+                        downloadLabels[id] = state.first to label
+                }
+                val rowActions = mutableListOf<View>()
                 if (!downloadsOnly) {
-                    add(button("Open in Pinterest") { open(Uri.parse(url)) }, 8)
+                    rowActions += button("Open Pin", icon = "open") { open(Uri.parse(url)) }
+                    rowActions += iconAction("Copy Pin link", "copy") {
+                        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Pin link", url))
+                        if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(this@MainActivity, "Link copied.", Toast.LENGTH_SHORT).show()
+                    }
                 } else if (saved) {
                     fun openItem(share: Boolean) {
                         if (localUri != null) openFile(localUri, item.optString("mime", "application/octet-stream"), share)
                         else file(id, share)
                     }
-                    add(button("Open file") { openItem(false) }, 8)
-                    add(button("Share file") { openItem(true) }, 4)
-                } else if (state == null || state.first == DownloadManager.STATUS_FAILED) {
-                    add(button("Retry") { PinLinks.parse(url)?.takeIf { it.kind != PinLinks.Kind.PIN }?.let { download(it) } }, 8)
+                    rowActions += button("Open file", icon = "open") { openItem(false) }
+                    rowActions += iconAction("Share file", "share") { openItem(true) }
+                } else if ((state == null || state.first == DownloadManager.STATUS_FAILED) && source.isNotBlank()) {
+                    rowActions += button("Retry", icon = "retry") {
+                        val link = PinLinks.parse(source) ?: return@button
+                        draft = source
+                        candidate = link
+                        destination = 0
+                        if (link.kind == PinLinks.Kind.PIN) downloadFromPin(link) else download(link)
+                    }
                 }
-                add(button(if (!downloadsOnly) "Remove link" else if (saved) "Delete file" else "Remove download") {
+                rowActions += iconAction(if (!downloadsOnly) "Remove link" else if (saved) "Delete file" else "Remove download", "trash") {
                     android.app.AlertDialog.Builder(this@MainActivity)
                         .setMessage(if (downloadsOnly) "Remove this download and its local file, if present?" else "Remove this saved link?")
                         .setNegativeButton("Keep", null)
@@ -491,11 +635,22 @@ class MainActivity : Activity() {
                                     return@setPositiveButton
                                 }
                             }
-                            val next = entries().apply { remove(index) }
+                            val next = entries().apply {
+                                val current = (0 until length()).firstOrNull { slot ->
+                                    val value = getJSONObject(slot)
+                                    when {
+                                        localUri != null -> value.optString("localUri") == localUri.toString()
+                                        id >= 0 -> value.optLong("download", -1) == id
+                                        else -> !value.has("download") && !value.has("localUri") && value.optString("url") == url
+                                    }
+                                }
+                                if (current != null) remove(current)
+                            }
                             prefs.edit().putString("items", next.toString()).apply()
                             show()
                         }.show()
-                }, 4)
+                }
+                add(actions(*rowActions.toTypedArray()), 10)
             }, 12)
         }
     }
@@ -527,7 +682,7 @@ class MainActivity : Activity() {
 
     private fun settings() {
         body.add(text("Appearance", 19f, ink, true), 18)
-        body.add(button(if (lightTheme) "Switch to dark theme" else "Switch to light theme") {
+        body.add(button(if (lightTheme) "Switch to dark theme" else "Switch to light theme", icon = "theme") {
             prefs.edit().putBoolean("light", !lightTheme).apply()
             show()
         }, 8)
